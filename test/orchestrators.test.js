@@ -1206,3 +1206,32 @@ test('setInstructions() rewrites the brief in the file each orchestrator\'s kind
   assert.match(fs.readFileSync(path.join(s.folder('cx'), 'AGENTS.md'), 'utf8'), /Be brief\./);
   assert.ok(!fs.existsSync(path.join(s.folder('cx'), 'CLAUDE.md')));
 });
+
+
+test('a Local boss and its workers use the app socket and explicit panes with no Herdr markers', async () => {
+  let readyBrief;
+  let nextPane = 'w2:p1';
+  const client = fakeClient({
+    'workspace.create': () => ({ workspace: { workspace_id: nextPane.split(':')[0] }, root_pane: { pane_id: nextPane } }),
+    'agent.start': () => { readyBrief = fs.readFileSync(path.join(s.folder('local-session'), 'AGENTS.md'), 'utf8'); },
+  });
+  client.socketPath = path.join(tmp(), 'named session.sock');
+  const { s } = storeWith(client);
+  const created = await s.create({ name: 'Local session', root: tmp(), branch: 'feature/test', agent: 'codex' });
+  const prefix = `env HERDR_SOCKET_PATH='${client.socketPath}' herdr`;
+  assert.deepEqual(created.herdr, { socket: client.socketPath });
+  assert.ok(readyBrief.includes(`${prefix} pane get 'w2:p1'`));
+  assert.ok(readyBrief.includes(`${prefix} pane get <worker pane ID>`));
+  assert.ok(readyBrief.includes('--workspace <worker workspace ID>'));
+  assert.ok(!readyBrief.includes('$HERDR_WORKSPACE_ID'));
+  assert.ok(readyBrief.includes('foreground_cwd'));
+  assert.ok(readyBrief.includes('stop and report the blocker'));
+  assert.equal(readyBrief.split('ordinary per-command approval path for this exact read-only lookup').length - 1, 2,
+    'boss and worker use the same approval recovery');
+  await s.close(created.slug, {}, null);
+  nextPane = 'w7:p4';
+  const restored = await s.restore(s.listArchived()[0].id);
+  assert.deepEqual(restored.herdr, created.herdr);
+  assert.ok(readyBrief.includes(`${prefix} pane get 'w7:p4'`));
+  assert.ok(!readyBrief.includes('w2:p1'));
+});

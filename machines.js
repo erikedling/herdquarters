@@ -92,11 +92,11 @@ class Machines {
     return profile;
   }
 
-  async request(id, method, params = {}, timeout = 8000) {
+  async request(id, method, params = {}, timeout = 8000, expectedSession) {
     if (!Object.hasOwn(commands, method)) throw new Error(`Unsupported remote Herdr request: ${method}`);
     // Use one transport for the whole request. Older Herdr builds can serve
     // these commands locally even when they lack saved-machine forwarding.
-    const command = await this.herdrCommand(id, commands[method](params));
+    const command = await this.herdrCommand(id, commands[method](params), expectedSession);
     try {
       const out = await this.runCommand(command.bin, command.args, { timeout });
       if (method === 'pane.read') return { read: { text: out } };
@@ -123,9 +123,12 @@ class Machines {
     }
   }
 
-  async herdrCommand(id, args) {
+  async herdrCommand(id, args, expectedSession) {
     const profile = await this.get(id);
     if (typeof profile.session !== 'string' || !profile.session.trim()) throw new Error('Missing session in the saved Herdr profile.');
+    if (expectedSession != null && profile.session !== expectedSession) {
+      throw new Error('The saved machine points to a different Herdr session.');
+    }
     const script = `unset HERDR_SOCKET HERDR_SOCKET_PATH HERDR_ENV HERDR_WORKSPACE_ID HERDR_TAB_ID HERDR_PANE_ID
 PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin"
 exec herdr --session "$@"`;
@@ -265,4 +268,4 @@ done`);
   return filesByPath;
 }
 
-module.exports = { Machines, splitId, scopeSnapshot, scopeWorktrees, scopeOrchestrator, scopedId, scanRemote, remoteBranches, remoteGit, provision, exchangeFiles };
+module.exports = { Machines, loginShellQuote, splitId, scopeSnapshot, scopeWorktrees, scopeOrchestrator, scopedId, scanRemote, remoteBranches, remoteGit, provision, exchangeFiles };

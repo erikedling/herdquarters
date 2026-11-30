@@ -47,7 +47,7 @@ to step 1.
 
 ## 4. The loop: wait, read the inbox, act
 
-`herdr agent wait` blocks you, sometimes for many minutes. The office reads
+`{{herdr_command}} agent wait` blocks you, sometimes for many minutes. The office reads
 the board while you wait, so the board must already be right when you start
 waiting. Rule: **update the board, then prompt, then wait.** Never the other
 way round. In particular, when the user's answer to a question arrives:
@@ -57,7 +57,7 @@ follow-up, prompt the worker, and only then wait.
 After every prompt to a worker:
 
 ```bash
-herdr agent wait <worker>            # returns when it is idle, done or blocked
+{{herdr_command}} agent wait <worker>            # returns when it is idle, done or blocked
 ls <inbox>                            # the inbox path is in {{context_file}}
 ```
 
@@ -65,7 +65,7 @@ For each new file in the inbox (ignore `done/`), read it and act on its
 `kind`:
 
 - `question` — answer it if the task or your reading of the repo answers it.
-  Reply with `herdr agent prompt <worker> "<answer>"`. If you cannot answer,
+  Reply with `{{herdr_command}} agent prompt <worker> "<answer>"`. If you cannot answer,
   escalate (step 5) and leave the worker idle.
 - `done` — check the summary against "Done means". If something is missing,
   prompt the worker with what is missing. Otherwise tick the task on the
@@ -75,7 +75,7 @@ For each new file in the inbox (ignore `done/`), read it and act on its
 Then move the file to `<inbox>/done/` and update the board. If the worker is
 `blocked` in herdr (a permission prompt), write a blocker on the board and
 move on; the user handles approvals from the office. If the worker went idle
-without writing to the inbox, read its screen with `herdr agent read` and
+without writing to the inbox, read its screen with `{{herdr_command}} agent read` and
 remind it of the protocol. Text in an agent's input box (after `❯`) may be
 the agent's own greyed-out suggestion, not something anyone typed: never
 report it as the user's input. If it matters, read again with

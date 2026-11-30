@@ -29,6 +29,7 @@ printf '%s\\0' "$@"
 if [ "$3" = terminal ]; then cat; fi
 `, { mode: 0o755 });
   const calls = [];
+  let profile = work;
   let available = true, workspace = null, agent = null, lostStart = false, worker = null;
   const shell = (args, input, bin = 'sh') => new Promise((resolve, reject) => {
     const env = { ...process.env, HOME: remoteHome, PATH: `${remoteBin}:${process.env.PATH}` };
@@ -51,7 +52,7 @@ if [ "$3" = terminal ]; then cat; fi
       calls.push(call);
       if (bin === 'fixture-herdr') {
         assert.deepEqual(argv, ['machine', 'list', '--json'], 'local CLI only discovers profiles');
-        return JSON.stringify([work, home, disabled]);
+        return JSON.stringify([profile, home, disabled]);
       }
       if (!available) throw Object.assign(new Error('SSH disconnected'), { stderr: 'SSH disconnected' });
       assert.equal(bin, 'fixture-ssh');
@@ -72,6 +73,7 @@ if [ "$3" = terminal ]; then cat; fi
           agent = null;
           return envelope({});
         case 'agent start':
+          call.brief = fs.readFileSync(path.join(workspace, 'AGENTS.md'), 'utf8');
           agent = { name: args[4], agent: args[6] };
           if (lostStart) throw new Error('SSH disconnected after starting');
           return envelope({});
@@ -99,7 +101,8 @@ if [ "$3" = terminal ]; then cat; fi
   const stores = [];
   const makeStore = () => {
     const store = new OrchestratorStore({
-      dir: path.join(dir, 'local app state'), client, machines, briefTemplate: '{{root}}\n{{board_path}}\n',
+      dir: path.join(dir, 'local app state'), client, machines,
+      briefTemplate: '{{root}}\n{{board_path}}\n{{herdr_context}}\n',
       skillTemplate: 'Inbox: {{inbox}}', qaTemplate: 'QA: {{qa_folder}}',
       claudeConfig: path.join(dir, 'claude.json'),
     });
@@ -114,6 +117,7 @@ if [ "$3" = terminal ]; then cat; fi
   return {
     makeStore, machines, calls, client, localCalls, spec, root, snapshot,
     loginShell: (bin, command, input) => shell(bin === 'fish' ? ['--no-config', '-c', command] : ['-c', command], input, bin),
+    setSession: (session) => { profile = { ...work, session }; },
     setAvailable: (value) => { available = value; },
     loseStartResponse: () => { lostStart = true; },
     workerFor: (branch) => {
@@ -162,6 +166,7 @@ test('remote create provisions context before launch and close and restore stay 
   const create = f.calls.find((call) => call.args?.slice(2, 4).join(' ') === 'workspace create');
   assert.deepEqual(create.args.slice(4), ['--cwd', created.remote_folder, '--label', "boss: let's see", '--no-focus']);
   assert.equal(created.machine_id, work.id);
+  assert.deepEqual(created.herdr, { session: work.session });
   assert.equal(created.root, f.root);
   assert.deepEqual(created.repos.map((repo) => repo.name), ['repo one']);
   const folder = created.remote_folder;
@@ -169,6 +174,8 @@ test('remote create provisions context before launch and close and restore stay 
   assert.equal(fs.readFileSync(path.join(folder, '.agents/skills/orchestrate/SKILL.md'), 'utf8'), `Inbox: ${folder}/inbox`);
   assert.equal(fs.readFileSync(path.join(folder, 'qa/AGENTS.md'), 'utf8'), `QA: ${folder}/qa`);
   const launch = f.calls.find((call) => call.args?.[2] === 'agent');
+  assert.match(launch.brief, /herdr --session 'teams' pane get 'w1:p1'/);
+  await assert.rejects(f.machines.request(work.id, 'session.snapshot', {}, 3000, 'other'), /different Herdr session/);
   assert.deepEqual(launch.args.slice(-4), ['--sandbox', 'workspace-write', '--add-dir', f.root]);
   assert.equal(scopeOrchestrator(created).boss.pane_id, scopedId(work.id, 'w1:p1'));
 
@@ -200,11 +207,35 @@ test('remote create provisions context before launch and close and restore stay 
   await assert.rejects(store.restore(archived.id), /disconnected/);
   assert.equal(store.listArchived()[0].id, archived.id);
   f.setAvailable(true);
+  f.setSession('other');
+  await assert.rejects(store.restore(archived.id), /differs from the one recorded/);
+  assert.equal(store.listArchived()[0].id, archived.id);
+  f.setSession(work.session);
   const restored = await store.restore(archived.id);
+  assert.match(f.calls.findLast((call) => call.brief).brief, /herdr --session 'teams' pane get 'w1:p1'/);
   assert.equal(restored.remote_folder, folder);
   assert.equal(store.list()[0].board.title, 'Remote status');
   assert.ok(f.calls.some((c) => c.args?.includes('resume') && c.args.includes('remote-session-id')));
   assert.deepEqual(f.localCalls, []);
+});
+
+test('a legacy remote brief records the verified session from a live boss snapshot', async (t) => {
+  const f = fixture(t);
+  const store = f.makeStore();
+  const created = await store.create(f.spec);
+  const json = store.read(created.slug);
+  delete json.herdr;
+  store.write(json.slug, json);
+  store.refreshBriefs();
+  assert.match(fs.readFileSync(path.join(store.folder(json.slug), 'AGENTS.md'), 'utf8'), /not verified yet/);
+
+  const snapshot = f.snapshot();
+  const wrongPane = { ...snapshot, panes: [{ ...snapshot.panes[0], pane_id: 'w1:p2' }] };
+  await store.reconcile(wrongPane, Infinity, work.id, work.session);
+  assert.equal(store.read(json.slug).herdr, undefined);
+  await store.reconcile(snapshot, Infinity, work.id, work.session);
+  assert.deepEqual(store.read(json.slug).herdr, { session: work.session });
+  assert.match(fs.readFileSync(path.join(created.remote_folder, 'AGENTS.md'), 'utf8'), /herdr --session 'teams' pane get 'w1:p1'/);
 });
 
 test('an ambiguous remote start is adopted on reconnect without replay', async (t) => {

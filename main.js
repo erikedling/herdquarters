@@ -214,12 +214,16 @@ async function refreshRemoteMachines() {
     try {
       const askedAt = Date.now();
       const profile = await machines.get(id);
-      const remoteClient = { request: (method, params) => machines.request(id, method, params) };
+      const remoteClient = { request: (method, params) => machines.request(id, method, params, undefined, profile.session) };
       const { snapshot } = await remoteClient.request('session.snapshot');
       if (![snapshot?.workspaces, snapshot?.panes, snapshot?.agents].every(Array.isArray)) throw new Error('Invalid remote Herdr snapshot.');
-      if (!remoteListers.has(id)) remoteListers.set(id, createWorktreeLister(remoteClient));
-      const [worktrees] = await Promise.all([remoteListers.get(id).list(snapshot), store.refreshRemote(id)]);
-      archived = await store.reconcile(snapshot, askedAt, id);
+      let cached = remoteListers.get(id);
+      if (!cached || cached.session !== profile.session) {
+        cached = { session: profile.session, lister: createWorktreeLister(remoteClient) };
+        remoteListers.set(id, cached);
+      }
+      const [worktrees] = await Promise.all([cached.lister.list(snapshot), store.refreshRemote(id)]);
+      archived = await store.reconcile(snapshot, askedAt, id, profile.session);
       store.machineAvailability(id, null);
       const scoped = scopeSnapshot(snapshot, id);
       for (const ws of scoped.workspaces) ws.machineLabel = profile.label;
