@@ -22,8 +22,8 @@ function fixture(t) {
   const root = path.join(remoteHome, "code; echo 'not a command'");
   fs.mkdirSync(path.join(root, 'repo one', '.git'), { recursive: true });
   fs.writeFileSync(path.join(root, 'repo one', '.git', 'HEAD'), 'ref: refs/heads/main\n');
-  const remoteBin = path.join(remoteHome, 'bin');
-  fs.mkdirSync(remoteBin);
+  const remoteBin = path.join(remoteHome, '.local', 'bin');
+  fs.mkdirSync(remoteBin, { recursive: true });
   fs.writeFileSync(path.join(remoteBin, 'herdr'), `#!/bin/sh
 printf '%s\\0' "$@"
 if [ "$3" = terminal ]; then cat; fi
@@ -31,8 +31,10 @@ if [ "$3" = terminal ]; then cat; fi
   const calls = [];
   let profile = work;
   let available = true, workspace = null, agent = null, lostStart = false, worker = null;
-  const shell = (args, input, bin = 'sh') => new Promise((resolve, reject) => {
-    const env = { ...process.env, HOME: remoteHome, PATH: `${remoteBin}:${process.env.PATH}` };
+  const shell = (args, input, bin = 'sh', stripped = false) => new Promise((resolve, reject) => {
+    const env = stripped
+      ? { HOME: remoteHome, PATH: path.join(dir, 'empty-path') }
+      : { ...process.env, HOME: remoteHome, PATH: `${remoteBin}:${process.env.PATH}` };
     const child = execFile(bin, args, { cwd: remoteHome, env, timeout: 3000 }, (err, stdout, stderr) => {
       if (err) reject(Object.assign(err, { stderr }));
       else resolve(stdout);
@@ -117,6 +119,7 @@ if [ "$3" = terminal ]; then cat; fi
   return {
     makeStore, machines, calls, client, localCalls, spec, root, snapshot,
     loginShell: (bin, command, input) => shell(bin === 'fish' ? ['--no-config', '-c', command] : ['-c', command], input, bin),
+    strippedShell: (command) => shell(['-c', command], undefined, '/bin/sh', true),
     setSession: (session) => { profile = { ...work, session }; },
     setAvailable: (value) => { available = value; },
     loseStartResponse: () => { lostStart = true; },
@@ -174,7 +177,11 @@ test('remote create provisions context before launch and close and restore stay 
   assert.equal(fs.readFileSync(path.join(folder, '.agents/skills/orchestrate/SKILL.md'), 'utf8'), `Inbox: ${folder}/inbox`);
   assert.equal(fs.readFileSync(path.join(folder, 'qa/AGENTS.md'), 'utf8'), `QA: ${folder}/qa`);
   const launch = f.calls.find((call) => call.args?.[2] === 'agent');
-  assert.match(launch.brief, /herdr --session 'teams' pane get 'w1:p1'/);
+  const lookup = launch.brief.split('\n').find((line) => line.startsWith('/bin/sh -c') && line.includes(' pane get '));
+  assert.ok(lookup);
+  await assert.rejects(f.strippedShell("herdr --session 'teams' pane get 'w1:p1'"), { code: 127 });
+  const output = await f.strippedShell(lookup);
+  assert.deepEqual(output.split('\0'), ['--session', 'teams', 'pane', 'get', 'w1:p1', '']);
   await assert.rejects(f.machines.request(work.id, 'session.snapshot', {}, 3000, 'other'), /different Herdr session/);
   assert.deepEqual(launch.args.slice(-4), ['--sandbox', 'workspace-write', '--add-dir', f.root]);
   assert.equal(scopeOrchestrator(created).boss.pane_id, scopedId(work.id, 'w1:p1'));
@@ -236,6 +243,26 @@ test('a legacy remote brief records the verified session from a live boss snapsh
   await store.reconcile(snapshot, Infinity, work.id, work.session);
   assert.deepEqual(store.read(json.slug).herdr, { session: work.session });
   assert.match(fs.readFileSync(path.join(created.remote_folder, 'AGENTS.md'), 'utf8'), /herdr --session 'teams' pane get 'w1:p1'/);
+});
+
+test('refresh uploads the executable search prefix for an existing named-session boss', async (t) => {
+  const f = fixture(t);
+  const store = f.makeStore();
+  const created = await store.create(f.spec);
+  const filename = 'AGENTS.md';
+  const oldBrief = "herdr --session 'teams' pane get 'w1:p1'\n";
+  fs.writeFileSync(path.join(store.folder(created.slug), filename), oldBrief);
+  fs.writeFileSync(path.join(created.remote_folder, filename), oldBrief);
+
+  store.dispose();
+  const reopened = f.makeStore();
+  reopened.refreshBriefs();
+  await reopened.refreshRemote(work.id);
+  assert.deepEqual(reopened.read(created.slug).herdr, { session: work.session });
+  const remoteBrief = fs.readFileSync(path.join(created.remote_folder, filename), 'utf8');
+  const lookup = remoteBrief.split('\n').find((line) => line.startsWith('/bin/sh -c') && line.includes(' pane get '));
+  const output = await f.strippedShell(lookup);
+  assert.deepEqual(output.split('\0'), ['--session', 'teams', 'pane', 'get', 'w1:p1', '']);
 });
 
 test('an ambiguous remote start is adopted on reconnect without replay', async (t) => {

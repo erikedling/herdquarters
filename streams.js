@@ -15,8 +15,15 @@ function resolveHerdr() {
     path.join(os.homedir(), '.local', 'bin', 'herdr'),
     '/opt/homebrew/bin/herdr',
     '/usr/local/bin/herdr',
+    ...(process.env.PATH || '').split(path.delimiter).filter((dir) => path.isAbsolute(dir))
+      .map((dir) => path.join(dir, 'herdr')),
   ];
-  return candidates.find((p) => fs.existsSync(p)) || 'herdr';
+  return candidates.find((file) => {
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      return fs.statSync(file).isFile();
+    } catch { return false; }
+  }) || 'herdr';
 }
 
 const RELEASE_GRACE_MS = 800;

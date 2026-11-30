@@ -11,7 +11,8 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { parseWatches, watchFromInput, addWatchLine, removeWatchLine, DEFAULT_INTERVAL } = require('./slack');
-const { loginShellQuote, scanRemote, remoteBranches, remoteGit, provision, exchangeFiles } = require('./machines');
+const { resolveHerdr } = require('./streams');
+const { herdrShellPrefix, loginShellQuote, scanRemote, remoteBranches, remoteGit, provision, exchangeFiles } = require('./machines');
 
 // git in a checkout; resolves stdout, rejects with stderr in the message.
 function git(cwd, args) {
@@ -647,8 +648,12 @@ class OrchestratorStore {
   }
 
   herdrCommand(json) {
-    if (json.herdr?.session) return `herdr --session ${loginShellQuote(json.herdr.session)}`;
-    if (json.herdr?.socket) return `env HERDR_SOCKET_PATH=${loginShellQuote(json.herdr.socket)} herdr`;
+    if (json.herdr?.session) return `${herdrShellPrefix()} --session ${loginShellQuote(json.herdr.session)}`;
+    if (json.herdr?.socket) {
+      const bin = resolveHerdr();
+      const command = path.isAbsolute(bin) ? loginShellQuote(bin) : herdrShellPrefix();
+      return `/usr/bin/env HERDR_SOCKET_PATH=${loginShellQuote(json.herdr.socket)} ${command}`;
+    }
     return null;
   }
 
@@ -670,9 +675,9 @@ ${herdrLookupApproval}
 Use explicit IDs from Herdr responses. Avoid implicit focused targets and
 \`--current\`, which depends on the tool environment.
 
-If your command tool has the genuine \`HERDR_ENV=1\` marker, you can read \`herdr --skill\`
-for general command usage. When the tool omits the marker, use the explicit
-checked route in this brief. Use \`herdr --help\` for installed CLI syntax.
+Use the same command prefix with \`--help\` for installed CLI syntax. If your
+command tool has the genuine \`HERDR_ENV=1\` marker, you can also use the prefix
+with \`--skill\` for general usage.
 Keep the user's sandbox, approvals and Herdr trust checks in effect.`;
   }
 

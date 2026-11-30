@@ -1208,7 +1208,13 @@ test('setInstructions() rewrites the brief in the file each orchestrator\'s kind
 });
 
 
-test('a Local boss and its workers use the app socket and explicit panes with no Herdr markers', async () => {
+test('a Local boss and its workers use the app socket and explicit panes with no Herdr markers', async (t) => {
+  const previousBin = process.env.HERDR_BIN;
+  process.env.HERDR_BIN = 'herdr';
+  t.after(() => {
+    if (previousBin === undefined) delete process.env.HERDR_BIN;
+    else process.env.HERDR_BIN = previousBin;
+  });
   let readyBrief;
   let nextPane = 'w2:p1';
   const client = fakeClient({
@@ -1218,7 +1224,22 @@ test('a Local boss and its workers use the app socket and explicit panes with no
   client.socketPath = path.join(tmp(), 'named session.sock');
   const { s } = storeWith(client);
   const created = await s.create({ name: 'Local session', root: tmp(), branch: 'feature/test', agent: 'codex' });
-  const prefix = `env HERDR_SOCKET_PATH='${client.socketPath}' herdr`;
+  const prefix = s.herdrCommand(created);
+  assert.ok(prefix.startsWith(`/usr/bin/env HERDR_SOCKET_PATH='${client.socketPath}' /bin/sh -c `));
+  const fixtureHome = tmp();
+  const bin = path.join(fixtureHome, '.local', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'herdr'), '#!/bin/sh\nprintf "%s\\0" "$HERDR_SOCKET_PATH" "$@"\n', { mode: 0o755 });
+  const execFile = require('node:util').promisify(require('node:child_process').execFile);
+  const lookup = readyBrief.split('\n').find((line) => line.startsWith(prefix) && line.includes(' pane get '));
+  const { stdout } = await execFile('/bin/sh', ['-c', lookup], {
+    env: { HOME: fixtureHome, PATH: path.join(fixtureHome, 'empty-path') },
+  });
+  assert.deepEqual(stdout.split('\0'), [client.socketPath, 'pane', 'get', 'w2:p1', '']);
+  process.env.HERDR_BIN = path.join(bin, 'herdr');
+  const explicit = s.herdrCommand(created);
+  assert.ok(explicit.endsWith(` '${process.env.HERDR_BIN}'`));
+  process.env.HERDR_BIN = 'herdr';
   assert.deepEqual(created.herdr, { socket: client.socketPath });
   assert.ok(readyBrief.includes(`${prefix} pane get 'w2:p1'`));
   assert.ok(readyBrief.includes(`${prefix} pane get <worker pane ID>`));

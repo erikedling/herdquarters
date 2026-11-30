@@ -24,6 +24,13 @@ function loginShellQuote(value) {
   return "'" + text.replace(/['\\]/g, (character) => character === "'" ? `'"'"'` : `'"\\\\"'`) + "'";
 }
 
+// Use a POSIX shell so the caller's shell and PATH do not affect the search
+// syntax. This is also the prefix used by the commands in generated briefs.
+function herdrShellPrefix(setup = '') {
+  const script = setup + 'PATH="${PATH:+$PATH:}${HOME:+$HOME/.local/bin:$HOME/.nix-profile/bin:}/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin"; export PATH; exec herdr "$@"';
+  return `/bin/sh -c ${loginShellQuote(script)} herdr`;
+}
+
 function run(file, args, { input, timeout = 8000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = execFile(file, args, { timeout, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
@@ -129,12 +136,9 @@ class Machines {
     if (expectedSession != null && profile.session !== expectedSession) {
       throw new Error('The saved machine points to a different Herdr session.');
     }
-    const script = `unset HERDR_SOCKET HERDR_SOCKET_PATH HERDR_ENV HERDR_WORKSPACE_ID HERDR_TAB_ID HERDR_PANE_ID
-PATH="$PATH:$HOME/.local/bin:$HOME/.nix-profile/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/local/bin"
-exec herdr --session "$@"`;
-    // The login shell parses this command. Pass values to sh as positional
-    // parameters so sh never interprets them as code and stdin stays open.
-    const command = ['sh', '-c', loginShellQuote(script), 'herdr', ...[profile.session, ...args].map(loginShellQuote)].join(' ');
+    const prefix = herdrShellPrefix('unset HERDR_SOCKET HERDR_SOCKET_PATH HERDR_ENV HERDR_WORKSPACE_ID HERDR_TAB_ID HERDR_PANE_ID; ');
+    // Pass values as positional parameters to keep them out of the script and leave stdin open.
+    const command = [prefix, '--session', ...[profile.session, ...args].map(loginShellQuote)].join(' ');
     return { bin: this.ssh, args: this.sshArgs(profile, command) };
   }
 }
@@ -268,4 +272,4 @@ done`);
   return filesByPath;
 }
 
-module.exports = { Machines, loginShellQuote, splitId, scopeSnapshot, scopeWorktrees, scopeOrchestrator, scopedId, scanRemote, remoteBranches, remoteGit, provision, exchangeFiles };
+module.exports = { Machines, herdrShellPrefix, loginShellQuote, splitId, scopeSnapshot, scopeWorktrees, scopeOrchestrator, scopedId, scanRemote, remoteBranches, remoteGit, provision, exchangeFiles };
