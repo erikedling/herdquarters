@@ -8,7 +8,7 @@
   function officeFloors(floors) {
     const out = [];
     for (const f of floors) {
-      if (f.isBoss) continue;
+      if (f.isBoss || f.machineId) continue;
       const rooms = f.rooms.filter((r) => !r.orch);
       out.push(rooms.length === f.rooms.length ? f : { ...f, rooms });
     }
@@ -17,13 +17,16 @@
 
   // An orchestrator's tab: its rooms in each repo, then its boss floor so it
   // renders last.
-  function orchestratorFloors(floors, slug) {
+  function orchestratorFloors(floors, slug, orchestrator = null) {
     const out = [];
     let boss = null;
     for (const f of floors) {
       if (f.orchestrator?.slug === slug) { boss = f; continue; }
       const rooms = f.rooms.filter((r) => r.orch?.slug === slug);
       if (rooms.length) out.push({ ...f, rooms, closed: [] });
+    }
+    if (!boss && orchestrator?.machine_id) {
+      boss = { key: `board:${slug}`, name: orchestrator.name, isBoss: true, orchestrator, rooms: [] };
     }
     if (boss) out.push(boss);
     return out;
@@ -151,6 +154,8 @@
   // sub-ticket's worktree, on the branch its ticket got: claim: true asks the
   // caller to save the branch, so the room stays after the worker leaves.
   function orchestratorForRoom(room, orchestrators) {
+    if (room.machineId && room.isLinked === false) return { o: null, claim: false };
+    orchestrators = (orchestrators || []).filter((o) => (o.machine_id ?? null) === (room.machineId ?? null));
     const byBranch = orchestratorForBranch(room.branch, orchestrators);
     if (byBranch || !room.branch) return { o: byBranch, claim: false };
     const names = room.desks.filter((d) => d.kind === 'agent' && d.agentName).map((d) => d.agentName);

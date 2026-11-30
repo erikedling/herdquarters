@@ -129,12 +129,14 @@
 
   const PASTE_FAILED = 'Paste failed: ';
   const NO_PATH = 'That file has no path on disk: save it first, or copy the image and paste with Cmd+V';
+  const REMOTE_PASTE = 'Paste failed: only text can be pasted into a remote terminal';
   function hideInputNotice() {
     if ($status.textContent.startsWith(PASTE_FAILED) || $status.textContent === NO_PATH) hideStatus();
   }
 
   async function pasteFromClipboard() {
     if (!current) return;
+    const target = current;
     let clip;
     try {
       clip = await window.office.clipboardPeek();
@@ -143,13 +145,14 @@
       showStatus(PASTE_FAILED + String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
       return;
     }
-    if (!current) return;
+    if (target !== current) return;
     hideInputNotice();
     typeOut(window.pastePaths.pasteAction(clip));
   }
 
   function typeOut(action) {
     if (!action) return;
+    if (current?.remote && action.kind !== 'text') { showStatus(REMOTE_PASTE); return; }
     // Ctrl+V byte: Claude Code reads the image straight from the clipboard.
     if (action.kind === 'image') { sendInput('\x16'); return; }
     // herdr's frames never pass on the pane's bracketed-paste mode, so xterm
@@ -244,14 +247,16 @@
     document.body.classList.add('panel-open');
     shown = desk.paneId;
     $title.textContent = desk.title;
-    $sub.textContent = `${desk.floor} · ${desk.room} · ${desk.paneId}`;
+    const remote = desk.paneId.startsWith('machine:');
+    const where = remote ? `${desk.machineLabel || 'Remote'} · ${desk.paneId.split(':').slice(2).join(':')}` : desk.paneId;
+    $sub.textContent = `${desk.floor} · ${desk.room} · ${where}`;
     setPose(desk.pose);
     hideStatus();
     held = '';
     term.reset();
     applyFit();
     const id = await window.office.term.open({ paneId: desk.paneId, cols: term.cols, rows: term.rows });
-    current = { id, paneId: desk.paneId };
+    current = { id, paneId: desk.paneId, remote };
     term.focus();
   }
 
@@ -280,7 +285,7 @@
   function update(desks) {
     if (!current) return;
     const d = desks.find((x) => x.id === current.paneId);
-    if (!d) { showStatus('That pane is gone.'); return; }
+    if (!d) { showStatus(current.remote ? 'Remote pane unavailable' : 'That pane is gone.'); return; }
     $title.textContent = d.title;
     setPose(d.pose);
   }

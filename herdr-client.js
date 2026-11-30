@@ -6,6 +6,7 @@
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { splitId } = require('./machines');
 
 const DEFAULT_SOCKET = path.join(os.homedir(), '.config', 'herdr', 'herdr.sock');
 
@@ -78,4 +79,10 @@ class HerdrClient {
   }
 }
 
-module.exports = { HerdrClient, DEFAULT_SOCKET };
+function targetRequest(client, machines, method, params, idField, timeout) {
+  const { machineId, id } = splitId(params[idField]);
+  if (machineId == null) return client.request(method, params, timeout);
+  return machines.request(machineId, method, { ...params, [idField]: id }, timeout);
+}
+
+module.exports = { HerdrClient, DEFAULT_SOCKET, targetRequest };

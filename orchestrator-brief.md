@@ -36,9 +36,9 @@ Decide from the task which repos are involved. For each one, once:
    new herdr workspace, without stealing focus:
 
    ```bash
-   herdr worktree create --cwd {{root}}/<repo> --branch {{branch}} --no-focus
+   herdr worktree create --cwd {{root_shell}}/'<repo>' --branch {{branch}} --no-focus
    # if it says the branch or worktree already exists:
-   herdr worktree open --cwd {{root}}/<repo> --branch {{branch}} --no-focus
+   herdr worktree open --cwd {{root_shell}}/'<repo>' --branch {{branch}} --no-focus
    ```
 
    The result names the new workspace (`result.workspace.workspace_id`).
@@ -77,7 +77,7 @@ only one worktree per branch, and the office counts every
 in your tab.
 
 ```bash
-herdr worktree create --cwd {{root}}/<repo> --branch {{branch}}--<variant> --no-focus
+herdr worktree create --cwd {{root_shell}}/'<repo>' --branch {{branch}}--'<variant>' --no-focus
 ```
 
 The worker there takes the repo's table name with `-<variant>` appended
@@ -253,7 +253,7 @@ office settings. Read it when every task on the board is done. If it is
 office sends "Run the QA review now"):
 
 1. Give the reviewer a desk in your own room: `herdr tab create --workspace
-   <your workspace id> --cwd {{qa_folder}} --no-focus` (your workspace id
+   <your workspace id> --cwd {{qa_folder_shell}} --no-focus` (your workspace id
    comes from `herdr pane current`), then `herdr agent start {{qa_agent}}
    --kind {{agent_kind}} --pane <the new pane id>{{agent_args}}`. Wait a moment for the shell
    prompt if `agent start` says the pane is not a shell. If the reviewer is
@@ -281,7 +281,7 @@ deploy", "keep an eye on prod after the merge", "check that #412 went out
 fine"), do not do it yourself and do not give it to a worker:
 
 1. Give it a desk in your own room, as for the QA reviewer: `herdr tab create
-   --workspace <your workspace id> --cwd {{ops_folder}} --no-focus`, then
+   --workspace <your workspace id> --cwd {{ops_folder_shell}} --no-focus`, then
    `herdr agent start {{ops_agent}} --kind {{agent_kind}} --pane <the new pane id>{{agent_args}}`.
    Reuse it if it is still there (`herdr agent get {{ops_agent}}`).
 2. Prompt it with what to watch: repo and worktree path, PR / commit /

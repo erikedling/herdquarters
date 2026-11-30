@@ -25,7 +25,7 @@
   const PR_TTL = 3 * 60 * 1000;
   const prs = new Map(); // `${path}\n${branch}` -> { pr, at, loading }
   function prFor(room) {
-    if (!room.path || !room.branch || !window.office?.findPullRequest) return null;
+    if (room.machineId || !room.path || !room.branch || !window.office?.findPullRequest) return null;
     const key = `${room.path}\n${room.branch}`;
     const hit = prs.get(key);
     if (hit && (hit.loading || Date.now() - hit.at < PR_TTL)) return hit.pr;
@@ -41,7 +41,7 @@
   const PR_ICON = '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M1.5 3.25a2.25 2.25 0 1 1 3 2.122v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.25 2.25 0 0 1 1.5 3.25Zm5.677-.177L9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM3.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm0 9.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm8.25.75a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z"/></svg>';
 
   function roomActions(r) {
-    if (!r.path) return '';
+    if (!r.path || r.machineId) return '';
     const pr = prFor(r);
     const state = pr ? String(pr.state || '').toLowerCase() : '';
     return `<span class="sb-acts">`
@@ -97,7 +97,8 @@
           </div>
           ${isCollapsed ? '' : rooms + closed}
         </div>`;
-    }).join('') + '<div class="sb-row sb-add-repo" data-add-repo="1"><i class="sb-sq faint"></i><span class="sb-name muted">+ repo</span></div>';
+    }).join('') + (floors.some((f) => f.machineId || f.orchestrator?.machine_id) ? ''
+      : '<div class="sb-row sb-add-repo" data-add-repo="1"><i class="sb-sq faint"></i><span class="sb-name muted">+ repo</span></div>');
     // The tree is rebuilt on every refresh, which restarts its animations; pin the pulse to the page clock so it never jumps.
     for (const a of $tree.getAnimations({ subtree: true })) if (a.animationName === 'sb-dot-pulse') a.startTime = 0;
   }
@@ -162,8 +163,7 @@
     const isShell = d.kind === 'shell';
     return [
       { label: 'Open', run: () => window.officeOpenDesk?.(d.id) },
-      ...(d.cwd ? [{ label: 'Open folder in editor', run: () => A.openInEditor(d.cwd) }] : []),
-      ...(d.cwd ? [{ label: 'Open pull request', run: () => A.openPullRequest(d.cwd) }] : []),
+      ...(d.cwd && !d.machineId ? [{ label: 'Open folder in editor', run: () => A.openInEditor(d.cwd) }, { label: 'Open pull request', run: () => A.openPullRequest(d.cwd) }] : []),
       { label: 'Rename…', run: () => A.renameDesk(d) },
       ...(isShell ? [{ label: 'Start Claude here', run: () => A.hireAgent(d, 'claude') }, { label: 'Start Pi here', run: () => A.hireAgent(d, 'pi') }, { label: 'Start Codex here', run: () => A.hireAgent(d, 'codex') }] : []),
       '-',
@@ -173,8 +173,7 @@
   function menuForRoom(room, floor) {
     const A = window.officeActions;
     return [
-      ...(room.path ? [{ label: 'Open in editor', run: () => A.openInEditor(room.path) }] : []),
-      ...(room.path ? [{ label: 'Open pull request', run: () => A.openPullRequest(room.path) }] : []),
+      ...(room.path && !room.machineId ? [{ label: 'Open in editor', run: () => A.openInEditor(room.path) }, { label: 'Open pull request', run: () => A.openPullRequest(room.path) }] : []),
       { label: 'New terminal', run: () => A.addTerminal(room) },
       ...(floor.canManage ? [{ label: 'New worktree…', run: () => A.createWorktree(floor) }] : []),
       // A boss room closes with its tab. A main checkout can leave the office
@@ -190,8 +189,7 @@
       ...(f.canManage ? [{ label: 'New worktree…', run: () => A.createWorktree(f) }] : []),
       ...(f.closed?.length ? [{ label: `Closed worktrees (${f.closed.length})…`, run: () => A.showClosedList(f) }] : []),
       { label: collapsed.has(f.key) ? 'Expand' : 'Collapse', run: () => toggleCollapsed(f.key) },
-      '-',
-      { label: 'Open another repo…', run: () => A.openRepo() },
+      ...(f.machineId || f.orchestrator?.machine_id ? [] : ['-', { label: 'Open another repo…', run: () => A.openRepo() }]),
     ];
   }
 

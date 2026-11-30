@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { splitLines, frameText, encode } = require('./stream-protocol');
+const { splitId } = require('./machines');
 
 function resolveHerdr() {
   if (process.env.HERDR_BIN) return process.env.HERDR_BIN;
@@ -22,36 +23,55 @@ const RELEASE_GRACE_MS = 800;
 const BUSY = /already has an attached client/;
 
 class StreamManager {
-  constructor(send, { bin } = {}) {
+  constructor(send, { bin, machines } = {}) {
     this.send = send; // (channel, payload) => void
     this.streams = new Map(); // id -> { proc, paneId, rest, closing, cols, rows, takeover }
     this.seq = 0;
     this.herdr = bin || resolveHerdr();
+    this.machines = machines;
   }
 
   // One stream per pane: a second open for a pane this app already shows
   // (a double-click, a tab switch racing a click) would be refused by herdr
   // and leave the first attachment orphaned, so the old one is released first.
   async open({ paneId, cols = 100, rows = 30 }) {
+    const target = splitId(paneId);
+    const args = ['terminal', 'session', 'control', target.id, '--cols', String(Math.max(20, cols | 0)), '--rows', String(Math.max(5, rows | 0))];
+    const command = target.machineId
+      ? await this.machines.herdrCommand(target.machineId, args)
+      : { bin: this.herdr, args };
     for (const [oldId, s] of this.streams) if (s.paneId === paneId) await this.close(oldId);
     const id = `s${++this.seq}`;
-    const entry = { paneId, rest: '', closing: false, cols: Math.max(20, cols | 0), rows: Math.max(5, rows | 0), takeover: false };
+    const entry = { paneId, target, command, args, rest: '', closing: false, takeover: false };
     this.streams.set(id, entry);
     this.attach(id, entry);
     return id;
   }
 
-  attach(id, entry) {
-    const args = ['terminal', 'session', 'control', entry.paneId, '--cols', String(entry.cols), '--rows', String(entry.rows)];
-    if (entry.takeover) args.push('--takeover');
-    const proc = spawn(this.herdr, args, { cwd: os.homedir(), env: { ...process.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  async attach(id, entry) {
+    let command = entry.command;
+    if (entry.takeover) {
+      const args = [...entry.args, '--takeover'];
+      try {
+        command = entry.target.machineId ? await this.machines.herdrCommand(entry.target.machineId, args) : { bin: this.herdr, args };
+      } catch (err) { this.exit(id, err.message); return; }
+      if (this.streams.get(id) !== entry || entry.closing) return;
+    }
+    const proc = spawn(command.bin, command.args, { cwd: os.homedir(), env: { ...process.env }, stdio: ['pipe', 'pipe', 'pipe'] });
     entry.proc = proc; entry.rest = ''; entry.stderr = '';
+    if (entry.target.machineId) entry.startTimer = setTimeout(() => {
+      this.exit(id, 'Timed out attaching to the remote terminal');
+      proc.kill('SIGKILL');
+    }, 12_000);
     proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', (chunk) => {
       const { messages, rest } = splitLines(entry.rest, chunk);
       entry.rest = rest;
       for (const msg of messages) {
-        if (msg.type === 'terminal.frame') this.send('term-data', { id, data: frameText(msg) });
+        if (msg.type === 'terminal.frame') {
+          clearTimeout(entry.startTimer);
+          this.send('term-data', { id, data: frameText(msg) });
+        }
         else if (msg.type === 'terminal.closed') this.closed(id, entry, msg.reason || 'closed');
       }
     });
@@ -70,8 +90,10 @@ class StreamManager {
   closed(id, entry, reason) {
     if (this.streams.get(id) !== entry) return; // already replaced or reported
     if (!entry.closing && !entry.takeover && BUSY.test(reason)) {
+      clearTimeout(entry.startTimer);
       entry.takeover = true;
       entry.proc.removeAllListeners('close');
+      entry.proc.kill();
       this.attach(id, entry);
       return;
     }
@@ -84,12 +106,13 @@ class StreamManager {
     if (!s) return;
     this.streams.delete(id);
     clearTimeout(s.killTimer);
+    clearTimeout(s.startTimer);
     if (!s.closing) this.send('term-exit', { id, reason });
   }
 
   write(id, line) {
     const s = this.streams.get(id);
-    if (!s || s.closing || !s.proc.stdin.writable) return;
+    if (!s || s.closing || !s.proc?.stdin.writable) return;
     s.proc.stdin.write(line);
   }
 
@@ -101,12 +124,13 @@ class StreamManager {
   close(id) {
     const s = this.streams.get(id);
     if (!s) return Promise.resolve();
-    if (s.proc.exitCode !== null) { this.streams.delete(id); return Promise.resolve(); }
+    clearTimeout(s.startTimer);
+    if (s.proc.exitCode !== null || s.proc.signalCode !== null) { this.streams.delete(id); return Promise.resolve(); }
     s.closing = true;
     return new Promise((resolve) => {
       const done = () => { clearTimeout(s.killTimer); this.streams.delete(id); resolve(); };
-      s.proc.once('exit', done);
-      s.killTimer = setTimeout(() => { try { s.proc.kill(); } catch { /* gone */ } }, RELEASE_GRACE_MS);
+      s.proc.once('close', done);
+      s.killTimer = setTimeout(() => { try { s.proc.kill('SIGKILL'); } catch { /* gone */ } }, RELEASE_GRACE_MS);
       try { s.proc.stdin.write(encode.release()); s.proc.stdin.end(); } catch { done(); }
     });
   }
