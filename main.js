@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, clipboard, dialog, shell } = require('electron');
 const path = require('node:path');
-const { HerdrClient } = require('./herdr-client');
+const { HerdrClient, targetRequest } = require('./herdr-client');
+const { Machines, splitId, scopeSnapshot, scopeWorktrees, scopeOrchestrator, scanRemote } = require('./machines');
 const { StreamManager, resolveHerdr } = require('./streams');
 const { shouldAutostart, startHerdrServer } = require('./autostart');
 const { OrchestratorStore, AGENT_KINDS } = require('./orchestrators');
@@ -49,9 +50,11 @@ if (!process.env.OFFICE_SCREENSHOT && !devUserData && !app.requestSingleInstance
 }
 
 const client = new HerdrClient();
+const machines = new Machines({ bin: resolveHerdr() });
+const requestFor = (method, params, field, timeout) => targetRequest(client, machines, method, params, field, timeout);
 let win = null;
 const toRenderer = (channel, payload) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); };
-const terminals = new StreamManager(toRenderer);
+const terminals = new StreamManager(toRenderer, { machines });
 const worktreeLister = createWorktreeLister(client);
 // Set by shell/bootstrap.js when the Dock app runs this checkout; absent under npm start.
 const updater = new Updater({
@@ -77,12 +80,13 @@ function ensureOrchestrators() {
   orchestrators = new OrchestratorStore({
     dir,
     client: process.env.OFFICE_FIXTURE ? null : client,
+    machines,
     briefTemplate: require('node:fs').readFileSync(path.join(__dirname, 'orchestrator-brief.md'), 'utf8'),
     skillTemplate: require('node:fs').readFileSync(path.join(__dirname, 'orchestrator-skill.md'), 'utf8'),
     qaTemplate: require('node:fs').readFileSync(path.join(__dirname, 'qa-brief.md'), 'utf8'),
     opsTemplate: require('node:fs').readFileSync(path.join(__dirname, 'ops-brief.md'), 'utf8'),
     slackTemplate: require('node:fs').readFileSync(path.join(__dirname, 'slack-brief.md'), 'utf8'),
-    onChange: () => toRenderer('orchestrators', orchestrators.list()),
+    onChange: () => toRenderer('orchestrators', orchestrators.list().map(scopeOrchestrator)),
   });
   if (!process.env.OFFICE_FIXTURE) orchestrators.refreshBriefs();
   return orchestrators;
@@ -181,6 +185,57 @@ function send(payload) {
 // The poll and herdr events both refresh, and listing worktrees takes a few
 // hundred ms: overlapping refreshes could send an older snapshot last.
 const refresh = coalesce(refreshOnce);
+const refreshMachines = coalesce(refreshRemoteMachines);
+const remoteStates = new Map();
+const remoteListers = new Map();
+let localView = {};
+
+function publishView(archived = []) {
+  const remote = [...remoteStates.values()];
+  const local = lastGood;
+  const list = ensureOrchestrators().list();
+  const snapshot = local || remote.length || list.some((o) => o.machine_id) ? {
+    ...local,
+    workspaces: [...(local?.workspaces || []), ...remote.flatMap((s) => s.snapshot.workspaces)],
+    panes: [...(local?.panes || []), ...remote.flatMap((s) => s.snapshot.panes)],
+    agents: [...(local?.agents || []), ...remote.flatMap((s) => s.snapshot.agents)],
+  } : null;
+  send({ ...localView, snapshot, worktrees: Object.assign({}, localView.worktrees, ...remote.map((s) => s.worktrees)),
+    orchestrators: list.map(scopeOrchestrator), archived, herdr: herdrStatus(), at: Date.now() });
+}
+
+async function refreshRemoteMachines() {
+  const store = ensureOrchestrators();
+  const ids = new Set(store.list().map((o) => o.machine_id).filter(Boolean));
+  for (const id of remoteStates.keys()) if (!ids.has(id)) remoteStates.delete(id);
+  for (const id of remoteListers.keys()) if (!ids.has(id)) remoteListers.delete(id);
+  await Promise.all([...ids].map(async (id) => {
+    let archived = [];
+    try {
+      const askedAt = Date.now();
+      const profile = await machines.get(id);
+      const remoteClient = { request: (method, params) => machines.request(id, method, params, undefined, profile.session) };
+      const { snapshot } = await remoteClient.request('session.snapshot');
+      if (![snapshot?.workspaces, snapshot?.panes, snapshot?.agents].every(Array.isArray)) throw new Error('Invalid remote Herdr snapshot.');
+      let cached = remoteListers.get(id);
+      if (!cached || cached.session !== profile.session) {
+        cached = { session: profile.session, lister: createWorktreeLister(remoteClient) };
+        remoteListers.set(id, cached);
+      }
+      const [worktrees] = await Promise.all([cached.lister.list(snapshot), store.refreshRemote(id)]);
+      archived = await store.reconcile(snapshot, askedAt, id, profile.session);
+      store.machineAvailability(id, null);
+      const scoped = scopeSnapshot(snapshot, id);
+      for (const ws of scoped.workspaces) ws.machineLabel = profile.label;
+      remoteStates.set(id, { snapshot: scoped, worktrees: scopeWorktrees(worktrees, id) });
+      runSlack({ store, client: remoteClient, snapshot, machineId: id }).catch((err) => console.warn(`slack: ${err.message || err}`));
+    } catch (err) {
+      remoteStates.delete(id);
+      store.machineAvailability(id, err.message);
+    }
+    publishView(archived);
+  }));
+}
 
 async function refreshOnce() {
   if (process.env.OFFICE_DEBUG) console.log('[debug] refresh +%dms', Date.now() - t0);
@@ -188,6 +243,7 @@ async function refreshOnce() {
     send({ ok: true, snapshot: require('./fixture').snapshot(), worktrees: require('./fixture').worktrees(), orchestrators: ensureOrchestrators().list(), at: Date.now() });
     return;
   }
+  void refreshMachines();
   try {
     const askedAt = Date.now();
     const result = await client.request('session.snapshot');
@@ -199,10 +255,12 @@ async function refreshOnce() {
     const archived = await store.reconcile(snapshot, askedAt);
     // The Slack watchers' clock. Not awaited: starting a watcher can take a minute.
     runSlack({ store, client, snapshot }).catch((err) => console.warn(`slack: ${err.message || err}`));
-    send({ ok: true, snapshot, worktrees, orchestrators: store.list(), archived, at: Date.now() });
+    localView = { ok: true, worktrees };
+    publishView(archived);
   } catch (err) {
     await maybeStartHerdr(err.code);
-    send({ ok: false, error: String(err.message || err), snapshot: lastGood, herdr: herdrStatus(), at: Date.now() });
+    localView = { ...localView, ok: false, error: String(err.message || err) };
+    publishView();
   }
 }
 
@@ -417,10 +475,14 @@ ipcMain.handle('dev-triggers-get', () => ({
   corkboard: process.env.OFFICE_CORKBOARD || null,
   usageOpen: !!process.env.OFFICE_USAGE_OPEN,
 }));
-ipcMain.handle('focus-pane', (_e, paneId) => client.request('pane.focus', { pane_id: paneId }));
+// The remote terminal controller attaches by exact pane ID without taking the
+// focus of a Herdr client on the other machine.
+ipcMain.handle('focus-pane', (_e, paneId) => {
+  if (!splitId(paneId).machineId) return client.request('pane.focus', { pane_id: paneId });
+});
 ipcMain.handle('read-pane', async (_e, paneId, lines = 8) => {
   try {
-    const r = await client.request('pane.read', { pane_id: paneId, source: 'visible', lines, strip_ansi: true });
+    const r = await requestFor('pane.read', { pane_id: paneId, source: 'visible', lines, strip_ansi: true }, 'pane_id');
     return { ok: true, text: r.read?.text ?? '' };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
@@ -437,18 +499,33 @@ ipcMain.handle('orchestrator-create', async (_e, spec) => {
   try {
     const json = await ensureOrchestrators().create(spec, (line) => toRenderer('orchestrator-progress', { line }));
     scheduleRefresh(50);
-    return { ok: true, orchestrator: json };
+    return { ok: true, orchestrator: scopeOrchestrator(json) };
   } catch (err) { scheduleRefresh(50); return { ok: false, error: String(err.message || err) }; }
 });
-ipcMain.handle('orchestrator-close', (_e, { slug, mode, message, worktrees, workerPanes }) =>
-  wt(() => ensureOrchestrators().close(slug, { mode, message, worktrees: worktrees || [], workerPanes: workerPanes || [] }, lastGood,
-    (line) => toRenderer('orchestrator-progress', { line }))));
-ipcMain.handle('orchestrator-worktree-status', async (_e, { worktrees }) => {
-  try { return { ok: true, status: await ensureOrchestrators().worktreeStatus(worktrees || []) }; }
+function orchestratorId(value, machineId) {
+  const target = splitId(value);
+  if (target.machineId !== (machineId ?? null)) throw new Error('This workspace or pane belongs to a different machine.');
+  return target.id;
+}
+ipcMain.handle('orchestrator-close', (_e, { slug, mode, message, worktrees, workerPanes }) => wt(() => {
+  const store = ensureOrchestrators();
+  const { machine_id } = store.read(slug);
+  return store.close(slug, { mode, message,
+    worktrees: (worktrees || []).map((w) => ({ ...w, workspace_id: orchestratorId(w.workspace_id, machine_id) })),
+    workerPanes: (workerPanes || []).map((p) => orchestratorId(p, machine_id)),
+  }, lastGood, (line) => toRenderer('orchestrator-progress', { line }));
+}));
+ipcMain.handle('orchestrator-worktree-status', async (_e, { slug, worktrees }) => {
+  try {
+    const store = ensureOrchestrators();
+    const machineId = slug ? store.read(slug).machine_id : null;
+    for (const w of worktrees || []) orchestratorId(w.workspace_id, machineId);
+    return { ok: true, status: await store.worktreeStatus(worktrees || [], machineId) };
+  }
   catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
-ipcMain.handle('orchestrator-worktree-branches', async (_e, { root }) => {
-  try { return { ok: true, branches: await ensureOrchestrators().worktreeBranches(root) }; }
+ipcMain.handle('orchestrator-worktree-branches', async (_e, { root, machineId }) => {
+  try { return { ok: true, branches: await ensureOrchestrators().worktreeBranches(root, machineId) }; }
   catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 ipcMain.handle('orchestrator-prompt', (_e, { slug, text, question, next }) =>
@@ -461,13 +538,13 @@ ipcMain.handle('slack-dismiss', (_e, { slug, file }) => wt(() => ensureOrchestra
 ipcMain.handle('slack-set-interval', (_e, { slug, minutes }) => wt(() => ensureOrchestrators().setSlackInterval(slug, minutes)));
 // Fixture runs leave the shipped orchestrator.json alone, so the ticket stays new in screenshots.
 ipcMain.handle('slack-seen', (_e, { slug }) => (process.env.OFFICE_FIXTURE ? { ok: true } : wt(() => ensureOrchestrators().markSlackSeen(slug))));
-ipcMain.handle('orchestrator-list', () => ensureOrchestrators().list());
+ipcMain.handle('orchestrator-list', () => ensureOrchestrators().list().map(scopeOrchestrator));
 ipcMain.handle('orchestrator-list-archived', () => ensureOrchestrators().listArchived());
 ipcMain.handle('orchestrator-restore', async (_e, { id, qa, instructions }) => {
   try {
     const json = await ensureOrchestrators().restore(id, { qa: !!qa, instructions: String(instructions || '') }, (line) => toRenderer('orchestrator-progress', { line }));
     scheduleRefresh(50);
-    return { ok: true, orchestrator: json };
+    return { ok: true, orchestrator: scopeOrchestrator(json) };
   } catch (err) { scheduleRefresh(50); return { ok: false, error: String(err.message || err) }; }
 });
 ipcMain.handle('orchestrator-set-qa', (_e, { enabled }) => { ensureOrchestrators().setQa(!!enabled); return { ok: true }; });
@@ -475,8 +552,14 @@ ipcMain.handle('orchestrator-rename', (_e, { slug, name }) => wt(() => ensureOrc
 ipcMain.handle('orchestrator-claim-branch', (_e, { slug, branch }) => wt(() => ensureOrchestrators().claimBranch(slug, branch)));
 ipcMain.handle('orchestrator-set-people', (_e, { people }) => { ensureOrchestrators().setPeople(people || {}); return { ok: true }; });
 ipcMain.handle('orchestrator-set-instructions', (_e, { text }) => { ensureOrchestrators().setInstructions(String(text || '')); return { ok: true }; });
-ipcMain.handle('scan-repos', (_e, { root }) => {
-  try { return { ok: true, repos: ensureOrchestrators().scanRepos(root) }; }
+ipcMain.handle('machine-list', async () => {
+  try {
+    const profiles = await machines.list();
+    return { ok: true, profiles: profiles.map(({ id, label }) => ({ id, label })) };
+  } catch (err) { return { ok: false, error: String(err.message || err) }; }
+});
+ipcMain.handle('scan-repos', async (_e, { root, machineId }) => {
+  try { return { ok: true, repos: machineId == null ? ensureOrchestrators().scanRepos(root) : (await scanRemote(machines, machineId, root)).repos }; }
   catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 
@@ -486,20 +569,22 @@ ipcMain.handle('workspace-create', (_e, { cwd, label }) =>
 const pickFolder = createFolderPicker((...args) => dialog.showOpenDialog(...args), app.getPath('home'));
 ipcMain.handle('pick-folder', (_e, { defaultPath } = {}) => pickFolder(win, defaultPath));
 ipcMain.handle('worktree-open', (_e, { workspace_id, path }) =>
-  wt(() => client.request('worktree.open', { workspace_id, path, focus: true })));
+  wt(() => requestFor('worktree.open', { workspace_id, path, focus: true }, 'workspace_id')));
 ipcMain.handle('worktree-create', (_e, { workspace_id, branch, base }) =>
-  wt(() => client.request('worktree.create', { workspace_id, branch, base: base || null, focus: true })));
+  wt(() => requestFor('worktree.create', { workspace_id, branch, base: base || null, focus: true }, 'workspace_id')));
 ipcMain.handle('workspace-close', (_e, { workspace_id }) =>
-  wt(() => client.request('workspace.close', { workspace_id })));
+  wt(() => requestFor('workspace.close', { workspace_id }, 'workspace_id')));
 ipcMain.handle('worktree-remove', (_e, { workspace_id, force }) =>
-  wt(() => client.request('worktree.remove', { workspace_id, force: !!force })));
+  wt(() => requestFor('worktree.remove', { workspace_id, force: !!force }, 'workspace_id')));
 // A closed worktree has no workspace to point remove at: open it quietly first.
 ipcMain.handle('worktree-remove-path', (_e, { source_workspace_id, path, force }) =>
   wt(async () => {
-    const opened = await client.request('worktree.open', { workspace_id: source_workspace_id, path, focus: false });
+    const opened = await requestFor('worktree.open', { workspace_id: source_workspace_id, path, focus: false }, 'workspace_id');
     const id = opened.workspace?.workspace_id;
     if (!id) throw new Error('could not open worktree before removing it');
-    return client.request('worktree.remove', { workspace_id: id, force: !!force });
+    const { machineId } = splitId(source_workspace_id);
+    return machineId ? machines.request(machineId, 'worktree.remove', { workspace_id: id, force: !!force })
+      : client.request('worktree.remove', { workspace_id: id, force: !!force });
   }));
 
 // Links clicked in the terminal panel open in the browser. Only web URLs:
@@ -526,15 +611,15 @@ ipcMain.handle('pr-find', async (_e, { folder }) => {
 ipcMain.handle('clipboard-peek', () => peekClipboard(clipboard));
 
 // Pane management: new shell desk, close a desk, start an agent at a desk.
-ipcMain.handle('pane-create', (_e, { workspace_id }) => wt(() => client.request('tab.create', { workspace_id, focus: false })));
-ipcMain.handle('pane-rename', (_e, { pane_id, label }) => wt(() => client.request('pane.rename', { pane_id, label: label || null })));
-ipcMain.handle('pane-close', (_e, { pane_id }) => wt(() => client.request('pane.close', { pane_id })));
+ipcMain.handle('pane-create', (_e, { workspace_id }) => wt(() => requestFor('tab.create', { workspace_id, focus: false }, 'workspace_id')));
+ipcMain.handle('pane-rename', (_e, { pane_id, label }) => wt(() => requestFor('pane.rename', { pane_id, label: label || null }, 'pane_id')));
+ipcMain.handle('pane-close', (_e, { pane_id }) => wt(() => requestFor('pane.close', { pane_id }, 'pane_id')));
 ipcMain.handle('pane-process-info', async (_e, { pane_id }) => {
-  try { const r = await client.request('pane.process_info', { pane_id }); return { ok: true, info: r.process_info }; }
+  try { const r = await requestFor('pane.process_info', { pane_id }, 'pane_id'); return { ok: true, info: r.process_info }; }
   catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 ipcMain.handle('agent-start', (_e, { pane_id, name, kind }) =>
-  wt(() => client.request('agent.start', { pane_id, name, kind: AGENT_KINDS.includes(kind) ? kind : 'claude', timeout_ms: 60000 })));
+  wt(() => requestFor('agent.start', { pane_id, name, kind: AGENT_KINDS.includes(kind) ? kind : 'claude', timeout_ms: 60000 }, 'pane_id', 90_000)));
 
 // Sent by renderer/ready.js once every part of the window has set itself up.
 ipcMain.on('renderer-ready', () => updater.loaded());

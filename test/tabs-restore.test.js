@@ -80,3 +80,58 @@ test('switching tabs before the saved boss shows up cancels the restore', () => 
   tabs.render(two, [{ rooms: [{ desks: [boss, other] }] }]);
   assert.deepStrictEqual(opened, []);
 });
+
+test('new orchestrator defaults to Local and scans the selected machine root', async () => {
+  let settings = { activeTab: 'office', orchRoot: '/local/repos' };
+  let modal;
+  const scans = [], creates = [];
+  const elements = {};
+  for (const id of ['tabs', 'taskbar', 'wz-name', 'wz-root', 'wz-machine', 'wz-browse', 'wz-machine-error', 'wz-list', 'wz-progress', 'wz-branch', 'wz-base', 'wz-branch-warn']) {
+    const listeners = {};
+    elements[id] = { ...el(), value: '', isConnected: true, addEventListener: (event, fn) => { listeners[event] = fn; },
+      fire: (event) => listeners[event](), options: [], add(option) { this.options.push(option); } };
+  }
+  const window = {
+    officeSettings: { get: () => settings, set: (p) => { settings = { ...settings, ...p }; } },
+    officeActions: { showModal: (opts) => { modal = opts; elements['wz-root'].value = settings.orchRoot; } },
+    office: { orchestrator: {
+      machines: async () => ({ ok: true, profiles: [{ id: 'work-id', label: 'Work' }] }),
+      scanRepos: async (root, id) => { scans.push([root, id]); return { ok: true, repos: [] }; },
+      worktreeBranches: async () => ({ ok: true, branches: {} }),
+      onProgress: () => () => {},
+      create: async (spec) => { creates.push(spec); return { ok: true, orchestrator: { slug: 'test', boss: { status: 'started' } } }; },
+    } },
+    tabOrder: require('../renderer/tab-order'),
+  };
+  vm.runInNewContext(src, {
+    window, setTimeout, clearTimeout,
+    document: { getElementById: (id) => elements[id], querySelector: () => ({ value: 'codex' }) },
+    Option: function (text, value) { Object.assign(this, { text, value }); },
+  });
+  window.officeTabs.wizard();
+  await Promise.resolve();
+  assert.match(modal.body, /<option value="">Local<\/option>/);
+  assert.deepEqual(elements['wz-machine'].options.map((o) => [o.text, o.value]), [['Work', 'work-id']]);
+  elements['wz-name'].value = 'Test';
+  elements['wz-branch'].value = 'work/test';
+  await modal.onOk();
+  assert.equal(creates[0].machineId, null);
+  assert.deepEqual(scans[0], ['/local/repos', null]);
+
+  const selector = elements['wz-machine'], root = elements['wz-root'];
+  selector.value = 'work-id';
+  selector.fire('change');
+  assert.equal(root.value, '');
+  assert.equal(elements['wz-browse'].hidden, true);
+  root.value = '~/remote repos';
+  root.fire('input');
+  await new Promise((resolve) => setTimeout(resolve, 375));
+  assert.deepEqual(scans.at(-1), ['~/remote repos', 'work-id']);
+  await modal.onOk();
+  assert.equal(creates[1].machineId, 'work-id');
+  assert.equal(creates[1].root, '~/remote repos');
+  assert.equal(settings.orchRoot, '/local/repos');
+  selector.value = '';
+  selector.fire('change');
+  assert.equal(root.value, '/local/repos');
+});

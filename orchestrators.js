@@ -8,8 +8,11 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { parseWatches, watchFromInput, addWatchLine, removeWatchLine, DEFAULT_INTERVAL } = require('./slack');
+const { resolveHerdr } = require('./streams');
+const { herdrShellPrefix, loginShellQuote, scanRemote, remoteBranches, remoteGit, provision, exchangeFiles } = require('./machines');
 
 // git in a checkout; resolves stdout, rejects with stderr in the message.
 function git(cwd, args) {
@@ -136,6 +139,11 @@ function slugify(s) {
   return slug && /^[a-z]/.test(slug) ? slug : (slug ? `o-${slug}`.slice(0, 24) : '');
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const herdrLookupApproval = `If the command sandbox alone denies access to the selected Herdr socket,
+use the ordinary per-command approval path for this exact read-only lookup if
+available. If approval is unavailable or rejected, the lookup otherwise fails,
+or the pane identity differs, stop and report the blocker.`;
+
 // How long a workspace.create whose answer was lost may still take effect in herdr.
 const LATE_CREATE_MS = 60_000;
 // herdr agent names: [a-z][a-z0-9_-]{0,31}. Slug + repo can exceed 32, so cut.
@@ -265,10 +273,17 @@ function setFrontmatter(raw, key, value) {
 class OrchestratorStore {
   // client: HerdrClient (null in fixture mode). onChange(): called when a
   // board or orchestrator.json changes so the renderer can be refreshed.
-  constructor({ dir, client, onChange, briefTemplate, skillTemplate, qaTemplate, opsTemplate, slackTemplate, claudeConfig, claudeProjects, piTrust, piSessions, timeZone }) {
+  constructor({ dir, client, machines, onChange, briefTemplate, skillTemplate, qaTemplate, opsTemplate, slackTemplate, claudeConfig, claudeProjects, piTrust, piSessions, timeZone }) {
     this.dir = dir;
     this.timeZone = timeZone;
     this.client = client;
+    this.machines = machines;
+    this.remoteFiles = new Map();
+    this.remoteSync = new Map();
+    this.remoteErrors = new Map();
+    this.machineErrors = new Map();
+    this.creating = new Set();
+    this.closing = new Set();
     this.claudeConfig = claudeConfig || claudeConfigPath();
     this.claudeProjects = claudeProjects || claudeProjectsDir();
     this.piTrust = piTrust || path.join(piAgentDir(), 'trust.json');
@@ -325,13 +340,86 @@ class OrchestratorStore {
         if (sent.length !== (json.next_sent || []).length) { json.next_sent = sent; try { this.write(name, json); } catch { /* read-only fixture */ } }
         board.next = board.next.filter((t) => !sent.includes(t) && !(json.declined || []).includes(t));
         // Alert files are written by the ops agent in the inbox's message format.
-        out.push({ ...json, agent: agentKind(json), folder: path.join(this.dir, name), board, boardMtime, inbox: readInbox(path.join(this.dir, name, 'inbox')), alerts: readInbox(path.join(this.dir, name, 'alerts')), slack: this.readSlack(name, json), workerNames });
+        const remote_error = json.machine_id ? this.machineErrors.get(json.machine_id) || this.remoteErrors.get(json.slug) : null;
+        out.push({ ...json, ...(remote_error ? { remote_error } : {}), agent: agentKind(json), folder: this.bossFolder(json), board, boardMtime, inbox: readInbox(path.join(this.dir, name, 'inbox')), alerts: readInbox(path.join(this.dir, name, 'alerts')), slack: this.readSlack(name, json), workerNames });
       } catch { /* skip broken folders */ }
     }
     return out.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
   }
 
   list() { return this.readAll(); }
+
+  bossFolder(json) {
+    if (!json.machine_id) return this.folder(json.slug);
+    if (typeof json.remote_folder !== 'string' || !json.remote_folder.startsWith('/')) throw new Error('Remote orchestrator folder is missing.');
+    return json.remote_folder;
+  }
+
+  machineAvailability(id, error) {
+    if (error) this.machineErrors.set(id, error);
+    else this.machineErrors.delete(id);
+  }
+
+  // Only app-owned files go up. Agent-owned board, inbox and alerts come down.
+  // Each exchange is ordered with edits and restore, and an interrupted
+  // exchange leaves the last successful local copy visible.
+  syncRemote(json, { initial = false, edit } = {}) {
+    const slug = json.slug;
+    const folder = this.folder(slug);
+    const transfer = async () => {
+      const previous = this.remoteFiles.get(slug) || {};
+      const kind = agentKind(json);
+      const context = contextFile(kind);
+      const paths = ['orchestrator.json', 'PEOPLE.md', context, `qa/${context}`, `ops/${context}`,
+        [...skillsDir(kind), 'orchestrate', 'SKILL.md'].join('/'), 'slack/CLAUDE.md', 'slack/.claude/settings.json'];
+      const appFiles = {};
+      for (const file of paths) {
+        try { appFiles[file] = fs.readFileSync(path.join(folder, file), 'utf8'); }
+        catch (err) { if (err.code !== 'ENOENT') throw err; }
+      }
+      const updates = Object.fromEntries(Object.entries(appFiles).filter(([file, body]) => previous[file] !== body));
+      if (initial) {
+        updates['BOARD.md'] = fs.readFileSync(path.join(folder, 'BOARD.md'), 'utf8');
+        if (fs.existsSync(path.join(folder, 'slack/WATCHES.md'))) updates['slack/WATCHES.md'] = fs.readFileSync(path.join(folder, 'slack/WATCHES.md'), 'utf8');
+      }
+      const exchange = (files) => exchangeFiles(this.machines, json.machine_id, this.bossFolder(json), files);
+      let downloaded = await exchange(updates);
+      if (edit) {
+        const body = edit.change(downloaded.get(edit.file));
+        if (body !== downloaded.get(edit.file)) downloaded = await exchange({ [edit.file]: body });
+      }
+      for (const [file, body] of downloaded) {
+        const dest = path.join(folder, file);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        writeIfChanged(dest, body);
+      }
+      for (const dir of ['inbox', 'inbox/done', 'alerts', 'slack/waiting']) {
+        let entries;
+        try { entries = fs.readdirSync(path.join(folder, dir), { withFileTypes: true }); }
+        catch (err) { if (err.code === 'ENOENT') continue; throw err; }
+        for (const entry of entries) {
+          const file = `${dir}/${entry.name}`;
+          if (entry.isFile() && entry.name.endsWith('.md') && !downloaded.has(file)) fs.unlinkSync(path.join(folder, file));
+        }
+      }
+      if (!downloaded.has('slack/state.json')) fs.rmSync(path.join(folder, 'slack/state.json'), { force: true });
+      this.remoteFiles.set(slug, appFiles);
+      this.remoteErrors.delete(slug);
+    };
+    const pending = (this.remoteSync.get(slug) || Promise.resolve()).catch(() => {}).then(transfer).catch((err) => {
+      this.remoteErrors.set(slug, err.message);
+      throw err;
+    });
+    this.remoteSync.set(slug, pending);
+    return pending.finally(() => { if (this.remoteSync.get(slug) === pending) this.remoteSync.delete(slug); });
+  }
+
+  async refreshRemote(machineId) {
+    await Promise.all(this.readAll().filter((o) => o.machine_id === machineId &&
+      !this.closing.has(o.slug) && (o.status === 'running' || o.run !== this.run)).map(async (o) => {
+      try { await this.syncRemote(o); } catch { /* keep the cached board and mark it unavailable */ }
+    }));
+  }
 
   read(slug) {
     return JSON.parse(fs.readFileSync(path.join(this.folder(slug), 'orchestrator.json'), 'utf8'));
@@ -364,11 +452,14 @@ class OrchestratorStore {
 
   // reason: 'closed', 'boss workspace gone' or 'interrupted', shown in the archived list.
   async archive(slug, reason = null) {
+    await this.remoteSync.get(slug)?.catch(() => {});
     this.unwatch(slug);
     const from = this.folder(slug);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     try {
       const json = this.read(slug); json.status = 'ended'; json.ended_at = new Date().toISOString(); json.ended_reason = reason; this.write(slug, json);
+      this.remoteFiles.delete(slug);
+      this.remoteErrors.delete(slug);
     } catch { /* still archive */ }
     await fsp.rename(from, path.join(this.dir, 'archive', `${slug}-${stamp}`)).catch(() => {});
     this.onChange();
@@ -407,6 +498,7 @@ class OrchestratorStore {
         const board = parseBoard(raw);
         out.push({
           id, name: json.name, slug: json.slug, color: json.color, branch: json.branch,
+          machine_id: json.machine_id, machine_label: json.machine_label,
           ended_at: json.ended_at || null, ended_reason: json.ended_reason || null,
           title: board.title, done: board.tasks.filter((t) => t.done).length, total: board.tasks.length,
           open: fs.existsSync(this.folder(json.slug)),
@@ -428,6 +520,11 @@ class OrchestratorStore {
     const slug = json.slug;
     if (fs.existsSync(this.folder(slug))) throw new Error(`An orchestrator called "${slug}" is already open. Close it first.`);
     const archived = structuredClone(json);
+    const herdr = await this.herdrTarget(json.machine_id);
+    if (json.herdr && (json.herdr.session !== herdr?.session || json.herdr.socket !== herdr?.socket)) {
+      throw new Error('The configured Herdr session differs from the one recorded for this orchestrator.');
+    }
+    if (herdr) json.herdr = herdr;
     const session = json.boss?.session_id || null;
     const used = this.usedColors();
     if (used.has(json.color)) json.color = COLORS.find((c) => !used.has(c)) || json.color;
@@ -445,9 +542,13 @@ class OrchestratorStore {
       try { this.write(slug, archived); } catch { /* moved back below either way */ }
       await fsp.rename(this.folder(slug), from).catch(() => {});
     };
+    if (json.machine_id) {
+      try { await this.syncRemote(json); }
+      catch (err) { await rollBack(); throw err; }
+    }
     // A boss workspace that outlived its orchestrator (herdr refused to close it
     // in close()) would otherwise run next to the new one.
-    if (!(await this.closeWorkspacesIn(this.folder(slug)))) {
+    if (!(await this.closeWorkspacesIn(this.bossFolder(json), json.machine_id, json.herdr?.session))) {
       await rollBack();
       throw new Error('herdr could not confirm that no earlier boss workspace for this orchestrator is still open. Check herdr and try again.');
     }
@@ -457,7 +558,7 @@ class OrchestratorStore {
     this.write(slug, json);
     let ws;
     try {
-      ws = await this.req('workspace.create', { cwd: this.folder(slug), label: `boss: ${json.name}`, focus: false });
+      ws = await this.req('workspace.create', { cwd: this.bossFolder(json), label: `boss: ${json.name}`, focus: false }, 90_000, json.machine_id, json.herdr?.session);
     } catch (err) {
       if (err.answered) await rollBack(); else this.leaveToReconcile(slug, json);
       throw new Error(`workspace.create failed: ${err.message}`);
@@ -474,9 +575,9 @@ class OrchestratorStore {
       if ('instructions' in spec) json.instructions = String(spec.instructions || '').trim();
       this.write(slug, json);
       // Settings may have changed while it was archived; the boss reads its brief at session start.
-      this.writeBrief(json);
-      this.writeHelperBriefs(json);
+      this.writeHerdrBriefs(json);
       this.watch(slug);
+      if (json.machine_id) await this.syncRemote(json);
 
       const args = this.resumeArgs(json, session);
       if (!(session && args.length)) delete json.boss.session_id;
@@ -508,6 +609,10 @@ class OrchestratorStore {
     // fallback), not Claude flags or Codex's private on-disk storage layout.
     // An explicit missing session is reported by Codex, never replaced by another.
     if (agentKind(json) === 'codex') return session ? ['resume', session] : ['resume', '--last'];
+    if (json.machine_id) {
+      if (!session) return [];
+      return [agentKind(json) === 'pi' ? '--session' : '--resume', session];
+    }
     if (agentKind(json) === 'pi') {
       return session
         ? (hasPiConversation(folder, this.piSessions, session) ? ['--session', session] : [])
@@ -521,6 +626,59 @@ class OrchestratorStore {
   // The boss brief, in the file the orchestrator's agent kind reads.
   writeBrief(json) {
     writeIfChanged(path.join(this.folder(json.slug), contextFile(agentKind(json))), this.brief(json));
+  }
+
+  writeHerdrBriefs(json) {
+    this.writeBrief(json);
+    this.writeHelperBriefs(json);
+    if (this.skillTemplate) {
+      const folder = path.join(this.folder(json.slug), ...skillsDir(agentKind(json)), 'orchestrate');
+      fs.mkdirSync(folder, { recursive: true });
+      writeIfChanged(path.join(folder, 'SKILL.md'), this.skill(json));
+    }
+  }
+
+  async herdrTarget(machineId, profile) {
+    if (machineId) {
+      const { session } = profile || await this.machines.get(machineId);
+      if (typeof session !== 'string' || !session.trim()) throw new Error('Missing session in the saved Herdr profile.');
+      return { session };
+    }
+    return this.client?.socketPath ? { socket: path.resolve(this.client.socketPath) } : null;
+  }
+
+  herdrCommand(json) {
+    if (json.herdr?.session) return `${herdrShellPrefix()} --session ${loginShellQuote(json.herdr.session)}`;
+    if (json.herdr?.socket) {
+      const bin = resolveHerdr();
+      const command = path.isAbsolute(bin) ? loginShellQuote(bin) : herdrShellPrefix();
+      return `/usr/bin/env HERDR_SOCKET_PATH=${loginShellQuote(json.herdr.socket)} ${command}`;
+    }
+    return null;
+  }
+
+  herdrContext(json, command) {
+    const { pane_id: pane, workspace_id: workspace } = json.boss || {};
+    if (!command || !pane || !workspace) {
+      return 'The Herdr route or boss pane is not verified yet. Ask the user to refresh Herdquarters before issuing Herdr commands.';
+    }
+    return `Herdquarters started your ${agentKind(json)} boss in Herdr workspace \`${workspace}\`, pane \`${pane}\`.
+Use the recorded command prefix below for Herdr. Before the first control command, run this read-only check:
+
+\`\`\`sh
+${command} pane get ${loginShellQuote(pane)}
+\`\`\`
+
+Check that \`result.pane\` has the recorded pane and workspace IDs, the boss directory
+(\`${this.bossFolder(json)}\`) as its \`cwd\` or \`foreground_cwd\`, and the expected agent kind.
+${herdrLookupApproval}
+Use explicit IDs from Herdr responses. Avoid implicit focused targets and
+\`--current\`, which depends on the tool environment.
+
+Use the same command prefix with \`--help\` for installed CLI syntax. If your
+command tool has the genuine \`HERDR_ENV=1\` marker, you can also use the prefix
+with \`--skill\` for general usage.
+Keep the user's sandbox, approvals and Herdr trust checks in effect.`;
   }
 
   // The QA reviewer's folder: a subfolder of the boss's, so the reviewer shares
@@ -560,7 +718,9 @@ class OrchestratorStore {
   // Before the watcher starts: an orchestrator created before the watcher
   // existed, or a Pi one, has no brief, permissions or Claude trust for slack/ yet.
   prepareSlack(slug) {
-    this.writeSlackFiles(this.read(slug));
+    const json = this.read(slug);
+    this.writeSlackFiles(json);
+    if (json.machine_id) return this.syncRemote(json);
     trustFolder(this.slackFolder(slug), this.claudeConfig);
   }
 
@@ -570,7 +730,7 @@ class OrchestratorStore {
   // their watcher starts (prepareSlack). Codex manages its own interactive
   // trust/approval prompts; do not rewrite its global TOML or bypass its sandbox.
   trustFolders(json) {
-    if (agentKind(json) === 'codex') return;
+    if (json.machine_id || agentKind(json) === 'codex') return;
     const pi = agentKind(json) === 'pi';
     try {
       for (const f of [this.folder(json.slug), this.qaFolder(json.slug), this.opsFolder(json.slug)]) pi ? trustPiFolder(f, this.piTrust) : trustFolder(f, this.claudeConfig);
@@ -582,28 +742,38 @@ class OrchestratorStore {
   // Placeholders shared by the boss brief and the QA brief.
   fill(template, json) {
     const kind = agentKind(json);
+    const folder = this.bossFolder(json);
+    const join = json.machine_id ? path.posix.join : path.join;
+    const herdr = this.herdrCommand(json);
     return template
+      .replace(/\{\{herdr_context\}\}/g, () => this.herdrContext(json, herdr))
+      .replace(/\{\{herdr_lookup_approval\}\}/g, () => herdrLookupApproval)
+      .replace(/\{\{herdr_command\}\}/g, () => herdr || '<verified Herdr command>')
+      .replace(/\{\{boss_workspace\}\}/g, () => json.boss?.workspace_id || '<verified boss workspace ID>')
       .replace(/\{\{agent_kind\}\}/g, kind)
       .replace(/\{\{timezone\}\}/g, this.timeZone || localTimeZone())
       .replace(/\{\{agent_args\}\}/g, () => kind === 'codex' && json.root ? ` -- --sandbox workspace-write --add-dir ${shellQuote(json.root)}` : '')
       .replace(/\{\{agent_label\}\}/g, AGENT_LABELS[kind])
       .replace(/\{\{context_file\}\}/g, contextFile(kind))
-      .replace(/\{\{name\}\}/g, json.name)
+      .replace(/\{\{name\}\}/g, () => json.name)
       .replace(/\{\{slug\}\}/g, json.slug)
-      .replace(/\{\{root\}\}/g, json.root || '')
+      .replace(/\{\{root\}\}/g, () => json.root || '')
+      .replace(/\{\{root_shell\}\}/g, () => shellQuote(json.root || ''))
       .replace(/\{\{branch\}\}/g, json.branch || '')
       .replace(/\{\{base\}\}/g, json.base || '')
       .replace(/\{\{base_or_default\}\}/g, json.base ? `\`${json.base}\`` : "each repo's default branch, `origin/HEAD`")
-      .replace(/\{\{folder\}\}/g, this.folder(json.slug))
-      .replace(/\{\{qa_folder\}\}/g, this.qaFolder(json.slug))
+      .replace(/\{\{folder\}\}/g, () => folder)
+      .replace(/\{\{qa_folder\}\}/g, () => join(folder, 'qa'))
+      .replace(/\{\{qa_folder_shell\}\}/g, () => shellQuote(join(folder, 'qa')))
       .replace(/\{\{qa_agent\}\}/g, qaAgent(json.slug))
-      .replace(/\{\{ops_folder\}\}/g, this.opsFolder(json.slug))
+      .replace(/\{\{ops_folder\}\}/g, () => join(folder, 'ops'))
+      .replace(/\{\{ops_folder_shell\}\}/g, () => shellQuote(join(folder, 'ops')))
       .replace(/\{\{ops_agent\}\}/g, opsAgent(json.slug))
-      .replace(/\{\{alerts\}\}/g, this.alertsFolder(json.slug))
-      .replace(/\{\{slack_folder\}\}/g, this.slackFolder(json.slug))
-      .replace(/\{\{people_path\}\}/g, path.join(this.folder(json.slug), 'PEOPLE.md'))
-      .replace(/\{\{inbox\}\}/g, path.join(this.folder(json.slug), 'inbox'))
-      .replace(/\{\{board_path\}\}/g, path.join(this.folder(json.slug), 'BOARD.md'));
+      .replace(/\{\{alerts\}\}/g, () => join(folder, 'alerts'))
+      .replace(/\{\{slack_folder\}\}/g, () => join(folder, 'slack'))
+      .replace(/\{\{people_path\}\}/g, () => join(folder, 'PEOPLE.md'))
+      .replace(/\{\{inbox\}\}/g, () => join(folder, 'inbox'))
+      .replace(/\{\{board_path\}\}/g, () => join(folder, 'BOARD.md'));
   }
 
   qaBrief(json) { return this.fill(this.qaTemplate, json); }
@@ -627,6 +797,11 @@ class OrchestratorStore {
   addWatch(slug, text) {
     const w = watchFromInput(text);
     if (!w) throw new Error('Paste a Slack link, #channel or @name.');
+    const json = this.read(slug);
+    if (json.machine_id) {
+      return this.syncRemote(json, { edit: { file: 'slack/WATCHES.md', change: (raw) => addWatchLine(raw ?? WATCHES_HEAD, w) } })
+        .then(() => { this.onChange(); return { ...w, note: '' }; });
+    }
     const file = path.join(this.slackFolder(slug), 'WATCHES.md');
     let raw = WATCHES_HEAD;
     try { raw = fs.readFileSync(file, 'utf8'); } catch { fs.mkdirSync(this.slackFolder(slug), { recursive: true }); }
@@ -636,6 +811,11 @@ class OrchestratorStore {
   }
 
   removeWatch(slug, target) {
+    const json = this.read(slug);
+    if (json.machine_id) {
+      return this.syncRemote(json, { edit: { file: 'slack/WATCHES.md', change: (raw) => removeWatchLine(raw ?? '', String(target || '')) } })
+        .then(() => this.onChange());
+    }
     const file = path.join(this.slackFolder(slug), 'WATCHES.md');
     const raw = fs.readFileSync(file, 'utf8');
     const next = removeWatchLine(raw, String(target || ''));
@@ -645,6 +825,8 @@ class OrchestratorStore {
   // Takes a waiting message out of the office, like dismissAlert.
   dismissWaiting(slug, file) {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*\.md$/.test(String(file))) throw new Error(`Invalid waiting file: ${JSON.stringify(file)}`);
+    const json = this.read(slug);
+    if (json.machine_id) return this.dismissRemote(json, `slack/waiting/${file}`);
     const full = path.join(this.waitingFolder(slug), file);
     fs.writeFileSync(full, setFrontmatter(fs.readFileSync(full, 'utf8'), 'dismissed', 'true'));
     this.onChange();
@@ -757,8 +939,7 @@ ${text}
     for (const o of this.readAll()) {
       try {
         const json = this.read(o.slug);
-        this.writeBrief(json);
-        this.writeHelperBriefs(json);
+        this.writeHerdrBriefs(json);
       } catch (err) { console.warn(`could not refresh briefs for ${o.slug}: ${err.message}`); }
     }
   }
@@ -801,7 +982,8 @@ ${text}
   }
 
   // Branches that already have a worktree, per repo under root: { repoName: [branch] }.
-  async worktreeBranches(root) {
+  async worktreeBranches(root, machineId = null) {
+    if (machineId != null) return remoteBranches(this.machines, machineId, root);
     const out = {};
     await Promise.all(this.scanRepos(root).map(async (r) => {
       try {
@@ -816,13 +998,14 @@ ${text}
 
   // What is in each worktree before it is removed: uncommitted files and
   // commits not on the upstream. worktrees: [{ workspace_id, path, repo }].
-  async worktreeStatus(worktrees) {
+  async worktreeStatus(worktrees, machineId = null) {
     return Promise.all(worktrees.map(async (w) => {
       const st = { ...w, dirty: 0, unpushed: 0, upstream: true, error: null };
       try {
-        st.dirty = (await git(w.path, ['status', '--porcelain'])).split('\n').filter(Boolean).length;
-        try { st.unpushed = Number((await git(w.path, ['rev-list', '--count', '@{u}..HEAD'])).trim()) || 0; }
-        catch { st.upstream = false; st.unpushed = Number((await git(w.path, ['rev-list', '--count', 'HEAD', '--not', '--remotes'])).trim()) || 0; }
+        const runGit = (args) => this.gitOn(machineId, w.path, args);
+        st.dirty = (await runGit(['status', '--porcelain'])).split('\n').filter(Boolean).length;
+        try { st.unpushed = Number((await runGit(['rev-list', '--count', '@{u}..HEAD'])).trim()) || 0; }
+        catch { st.upstream = false; st.unpushed = Number((await runGit(['rev-list', '--count', 'HEAD', '--not', '--remotes'])).trim()) || 0; }
       } catch (err) { st.error = err.message; }
       return st;
     }));
@@ -830,24 +1013,29 @@ ${text}
 
   // ---- herdr ----
 
-  async req(method, params, timeoutMs = 90_000) {
+  gitOn(machineId, cwd, args) {
+    return machineId == null ? git(cwd, args) : this.machines.shell(machineId, remoteGit(cwd, args), 60_000);
+  }
+
+  async req(method, params, timeoutMs = 90_000, machineId = null, herdrSession) {
+    if (machineId != null) return this.machines.request(machineId, method, params, timeoutMs, herdrSession);
     if (!this.client) throw new Error('not available in fixture mode');
     return this.client.request(method, params, timeoutMs);
   }
 
   // agent.start with name collision handling: -2 … -9. args go to the agent.
-  async startAgent(paneId, baseName, args = [], kind = 'claude') {
+  async startAgent(paneId, baseName, args = [], kind = 'claude', machineId = null, herdrSession) {
     let lastErr = null;
     for (let i = 1; i <= 9; i++) {
       const name = i === 1 ? baseName : `${baseName}-${i}`;
       try {
         const timeout = args.length ? 120_000 : 60_000;
         // The client waits longer than herdr does, so herdr's own timeout is the one that fires.
-        await this.req('agent.start', { pane_id: paneId, name, kind, timeout_ms: timeout, ...(args.length ? { args } : {}) }, timeout + 30_000);
+        await this.req('agent.start', { pane_id: paneId, name, kind, timeout_ms: timeout, ...(args.length ? { args } : {}) }, timeout + 30_000, machineId, herdrSession);
         return name;
       } catch (err) {
         lastErr = err;
-        if (!/name/i.test(String(err.message))) throw err; // only retry on name collisions
+        if ((machineId != null && !err.answered) || !/name/i.test(String(err.message))) throw err; // only retry on name collisions
       }
     }
     throw lastErr;
@@ -855,12 +1043,13 @@ ${text}
 
   // Closes every workspace with a pane in folder, such as a boss workspace that
   // outlived its orchestrator. False when herdr cannot be asked or a close fails.
-  async closeWorkspacesIn(folder) {
+  async closeWorkspacesIn(folder, machineId = null, herdrSession) {
     let snapshot;
-    try { snapshot = (await this.req('session.snapshot', {}, 10_000)).snapshot; } catch { return false; }
+    try { snapshot = (await this.req('session.snapshot', {}, 10_000, machineId, herdrSession)).snapshot; } catch { return false; }
+    if (machineId && !Array.isArray(snapshot?.workspaces)) return false;
     const ids = new Set((snapshot?.panes || []).filter((p) => p.cwd === folder || p.foreground_cwd === folder).map((p) => p.workspace_id));
     let closed = true;
-    for (const id of ids) await this.req('workspace.close', { workspace_id: id }).catch(() => { closed = false; });
+    for (const id of ids) await this.req('workspace.close', { workspace_id: id }, 90_000, machineId, herdrSession).catch(() => { closed = false; });
     return closed;
   }
 
@@ -886,9 +1075,24 @@ ${text}
     for (let attempt = 1; attempt <= 3 && json.boss.status !== 'started'; attempt++) {
       try {
         await sleep(attempt === 1 ? 600 : 2000);
-        json.boss.agent = await this.startAgent(json.boss.pane_id, json.boss.agent, launchArgs, agentKind(json));
+        json.boss.agent = await this.startAgent(json.boss.pane_id, json.boss.agent, launchArgs, agentKind(json), json.machine_id, json.herdr?.session);
         json.boss.status = 'started';
-      } catch (err) { bossErr = err; }
+      } catch (err) {
+        bossErr = err;
+        if (json.machine_id) {
+          if (!err.answered) throw err; // reconcile from a fresh snapshot before trying again
+          if (err.code === 'agent_not_ready') {
+            const { snapshot } = await this.req('session.snapshot', {}, 10_000, json.machine_id, json.herdr?.session);
+            const agent = snapshot?.agents?.find((a) => a.pane_id === json.boss.pane_id && a.agent === agentKind(json));
+            if (agent) {
+              json.boss.agent = agent.name || json.boss.agent;
+              json.boss.status = 'started'; // the terminal is there for trust and other interactive prompts
+            }
+            break;
+          }
+          if (!/shell|ready/i.test(`${err.code} ${err.message}`)) break;
+        }
+      }
     }
     if (json.boss.status !== 'started') json.boss.error = String(bossErr?.message || bossErr || 'unknown');
   }
@@ -902,36 +1106,53 @@ ${text}
   async create(spec, progress = () => {}) {
     const slug = slugify(spec.name);
     if (!slug) throw new Error('Name must contain a letter or digit.');
-    if (fs.existsSync(this.folder(slug))) throw new Error(`An orchestrator called "${slug}" already exists.`);
-    const root = String(spec.root || '').trim().replace(/\/+$/, '');
+    if (this.creating.has(slug) || fs.existsSync(this.folder(slug))) throw new Error(`An orchestrator called "${slug}" already exists.`);
+    this.creating.add(slug);
+    try { return await this.createOrchestrator(slug, spec, progress); }
+    finally { this.creating.delete(slug); }
+  }
+
+  async createOrchestrator(slug, spec, progress) {
+    const machineId = spec.machineId ?? null;
+    const root = String(spec.root || '').trim();
     if (!root) throw new Error('Pick the root folder that holds your repos.');
     const branch = String(spec.branch || '').trim();
     if (!branch) throw new Error('Give the worktree branch a name.');
     if (/[\s~^:?*\[\\]|\.\.|^\/|\/$|@\{/.test(branch)) throw new Error('That is not a valid git branch name.');
-    const repos = this.scanRepos(root); // throws if the folder cannot be read
-    const rootAbs = root.replace(/^~(?=$|\/)/, process.env.HOME || '');
+    const profile = machineId == null ? null : await this.machines.get(machineId);
+    const location = profile ? await scanRemote(this.machines, profile.id, root) : {
+      repos: this.scanRepos(root),
+      root: (root.replace(/\/+$/, '') || '/').replace(/^~(?=$|\/)/, process.env.HOME || ''),
+    };
     const used = this.usedColors();
     const color = COLORS.find((c) => !used.has(c)) || COLORS[this.readAll().length % COLORS.length];
     const json = {
       version: 2, name: spec.name.trim(), slug, color, status: 'creating', run: this.run, created_at: new Date().toISOString(),
-      root: rootAbs, branch, base: spec.base?.trim() || null, repos, qa: !!spec.qa,
+      root: location.root, branch, base: spec.base?.trim() || null, repos: location.repos, qa: !!spec.qa,
       instructions: String(spec.instructions || '').trim(), agent: agentKind(spec),
       boss: { workspace_id: null, pane_id: null, agent: `${slug}-boss`, status: 'not_started' },
     };
+    const herdr = await this.herdrTarget(machineId, profile);
+    if (herdr) json.herdr = herdr;
+    if (profile) {
+      progress(`Preparing a state folder on ${profile.label}…`);
+      json.machine_id = profile.id;
+      json.machine_label = profile.label;
+      json.remote_folder = await provision(this.machines, profile.id, `${slug}-${randomUUID()}`);
+    }
 
     progress('Writing brief, skill and board…');
     fs.mkdirSync(path.join(this.folder(slug), 'inbox', 'done'), { recursive: true });
-    const skill = path.join(this.folder(slug), ...skillsDir(json.agent), 'orchestrate');
-    fs.mkdirSync(skill, { recursive: true });
-    if (this.skillTemplate) fs.writeFileSync(path.join(skill, 'SKILL.md'), this.skill(json));
     this.write(slug, json);
     fs.writeFileSync(path.join(this.folder(slug), 'BOARD.md'), `# ${json.name}\nUpdated: not yet\n\n## Tasks\n\n## Blockers\n`);
-    this.writeBrief(json);
     fs.writeFileSync(path.join(this.folder(slug), 'PEOPLE.md'), peopleMarkdown([]));
-    this.writeHelperBriefs(json);
+    this.writeHerdrBriefs(json);
 
     // An archived orchestrator with the same name used this folder; its boss workspace may still be open.
-    if (!(await this.closeWorkspacesIn(this.folder(slug)))) {
+    if (profile) {
+      try { await this.syncRemote(json, { initial: true }); }
+      catch (err) { await fsp.rm(this.folder(slug), { recursive: true, force: true }); throw err; }
+    } else if (!(await this.closeWorkspacesIn(this.folder(slug)))) {
       await fsp.rm(this.folder(slug), { recursive: true, force: true });
       throw new Error('herdr could not confirm that no earlier boss workspace with this name is still open. Check herdr and try again.');
     }
@@ -941,7 +1162,7 @@ ${text}
     this.write(slug, json);
     let ws;
     try {
-      ws = await this.req('workspace.create', { cwd: this.folder(slug), label: `boss: ${json.name}`, focus: false });
+      ws = await this.req('workspace.create', { cwd: this.bossFolder(json), label: `boss: ${json.name}`, focus: false }, 90_000, machineId, json.herdr?.session);
     } catch (err) {
       if (err.answered) await fsp.rm(this.folder(slug), { recursive: true, force: true });
       else this.leaveToReconcile(slug, json);
@@ -952,7 +1173,9 @@ ${text}
     json.boss.workspace_at = Date.now();
     try {
       this.write(slug, json);
+      this.writeBrief(json);
       this.watch(slug);
+      if (json.machine_id) await this.syncRemote(json);
 
       progress('Starting the boss…');
       this.trustFolders(json);
@@ -973,7 +1196,7 @@ ${text}
     const json = this.read(slug);
     if (json.boss.status !== 'started') throw new Error('The boss is not running.');
     // By pane: herdr clears the name when the boss's process in the pane is replaced.
-    const r = await this.req('agent.prompt', { target: json.boss.pane_id || json.boss.agent, text });
+    const r = await this.req('agent.prompt', { target: json.boss.pane_id || json.boss.agent, text }, 90_000, json.machine_id);
     if (question) json.answered = [...(json.answered || []).filter((a) => a.text !== question), { text: question, at: new Date().toISOString() }];
     if (next) json.next_sent = [...(json.next_sent || []).filter((t) => t !== next), next];
     if (question || next) { this.write(slug, json); this.onChange(); }
@@ -994,9 +1217,18 @@ ${text}
   // restart does not bring it back. The ops agent and the board are unaffected.
   dismissAlert(slug, file) {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*\.md$/.test(String(file))) throw new Error(`Invalid alert file: ${JSON.stringify(file)}`);
+    const json = this.read(slug);
+    if (json.machine_id) return this.dismissRemote(json, `alerts/${file}`);
     const full = path.join(this.alertsFolder(slug), file);
     fs.writeFileSync(full, setFrontmatter(fs.readFileSync(full, 'utf8'), 'dismissed', 'true'));
     this.onChange();
+  }
+
+  dismissRemote(json, file) {
+    return this.syncRemote(json, { edit: { file, change: (raw) => {
+      if (raw == null) throw new Error('This message is no longer on the machine.');
+      return setFrontmatter(raw, 'dismissed', 'true');
+    } } }).then(() => this.onChange());
   }
 
   // Closing removes the orchestrator's worktrees. mode 'push': commit every
@@ -1005,37 +1237,85 @@ ${text}
   // worktrees: [{ workspace_id, path, repo }] recognised by the renderer;
   // workerPanes: the agents in them (closed first so nothing writes mid-remove).
   async close(slug, { mode = 'discard', message = '', worktrees = [], workerPanes = [] }, snapshot, progress = () => {}) {
+    if (this.closing.has(slug)) throw new Error('This orchestrator is already closing.');
+    this.closing.add(slug);
+    try { await this.closeOrchestrator(slug, { mode, message, worktrees, workerPanes }, snapshot, progress); }
+    finally { this.closing.delete(slug); }
+  }
+
+  async closeOrchestrator(slug, { mode, message, worktrees, workerPanes }, snapshot, progress) {
     const json = this.read(slug);
     // Closing mid-start would move the folder while create() or restore() is still writing to
     // it, or while reconcile() is still waiting to see whether herdr made its boss workspace.
     if (json.status === 'creating' || json.status === 'restoring') throw new Error(`${json.name} is still starting. Wait until it is running or archived, then close it.`);
+    const machineId = json.machine_id;
+    if (machineId) {
+      if (mode !== 'push' && mode !== 'discard') throw new Error('Choose how to close the remote worktrees.');
+      snapshot = (await this.req('session.snapshot', {}, 10_000, machineId)).snapshot;
+      if (!Array.isArray(snapshot?.workspaces) || !Array.isArray(snapshot.panes)) throw new Error('Invalid remote Herdr snapshot.');
+      if (snapshot.workspaces.some((ws) => ws.workspace_id === json.boss.workspace_id) &&
+          !this.hasRemoteBossWorkspace(snapshot, json)) {
+        throw new Error('The remote boss workspace changed. Refresh before closing.');
+      }
+      await this.syncRemote(json);
+      for (const w of worktrees) {
+        if (!snapshot.workspaces.some((ws) => ws.workspace_id === w.workspace_id)) continue;
+        const list = await this.req('worktree.list', { workspace_id: w.workspace_id }, 10_000, machineId);
+        if (list.source?.source_checkout_path !== w.path ||
+            !list.worktrees?.some((tree) => tree.path === w.path && tree.is_linked_worktree && this.ownsBranch(json, tree.branch))) {
+          throw new Error(`The remote worktree changed: ${w.path}. Refresh before closing.`);
+        }
+      }
+    }
     const livePanes = new Set((snapshot?.panes || []).map((p) => p.pane_id));
     const liveWs = new Set((snapshot?.workspaces || []).map((w) => w.workspace_id));
     if (mode === 'push') {
       const msg = message.trim() || `${json.name}: orchestrator work`;
       for (const w of worktrees) {
+        if (machineId && !liveWs.has(w.workspace_id)) continue;
+        const runGit = (args) => this.gitOn(machineId, w.path, args);
         progress(`${w.repo}: committing…`);
-        const dirty = (await git(w.path, ['status', '--porcelain'])).trim();
-        if (dirty) { await git(w.path, ['add', '-A']); await git(w.path, ['commit', '-q', '-m', msg]); }
+        const dirty = (await runGit(['status', '--porcelain'])).trim();
+        if (dirty) { await runGit(['add', '-A']); await runGit(['commit', '-q', '-m', msg]); }
         progress(`${w.repo}: pushing…`);
-        const branch = (await git(w.path, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
-        await git(w.path, ['push', '-u', 'origin', branch]);
+        const branch = (await runGit(['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+        await runGit(['push', '-u', 'origin', branch]);
       }
     }
-    for (const paneId of workerPanes) {
-      if (!snapshot || livePanes.has(paneId)) await this.req('pane.close', { pane_id: paneId }).catch(() => {});
+    // Remote worktree.remove already closes the workspace. Closing its only
+    // pane first would lose the workspace ID that identifies the checkout.
+    for (const paneId of machineId ? [] : workerPanes) {
+      if (!snapshot || livePanes.has(paneId)) {
+        await this.req('pane.close', { pane_id: paneId }).catch(() => {});
+      }
     }
     for (const w of worktrees) {
       progress(`${w.repo}: removing worktree…`);
-      if (!snapshot || liveWs.has(w.workspace_id)) await this.req('worktree.remove', { workspace_id: w.workspace_id, force: true });
+      if (!snapshot || liveWs.has(w.workspace_id)) await this.req('worktree.remove', { workspace_id: w.workspace_id, force: !machineId || mode !== 'push' }, 90_000, machineId);
     }
     if (json.boss.workspace_id && (!snapshot || liveWs.has(json.boss.workspace_id))) {
-      await this.req('workspace.close', { workspace_id: json.boss.workspace_id }).catch(() => {});
+      const close = this.req('workspace.close', { workspace_id: json.boss.workspace_id }, 90_000, machineId);
+      await (machineId ? close : close.catch(() => {}));
     }
     // The refresh may not have saved the boss's session yet, and Restore needs it to reopen this conversation.
     const session = (snapshot?.agents || []).find((a) => a.pane_id === json.boss.pane_id)?.agent_session?.value;
     if (session && session !== json.boss.session_id) { json.boss.session_id = session; this.write(slug, json); }
     await this.archive(slug, 'closed');
+  }
+
+  ownsBranch(json, branch) {
+    return !!branch && (branch === json.branch || branch.startsWith(`${json.branch}--`) || json.branches?.includes(branch));
+  }
+
+  isBossDirectory(pane, json) {
+    const folder = this.bossFolder(json);
+    return pane.cwd === folder || pane.foreground_cwd === folder;
+  }
+
+  hasRemoteBossWorkspace(snapshot, json) {
+    const folder = this.bossFolder(json);
+    const belongs = (cwd) => cwd === folder || cwd?.startsWith(`${folder}/`);
+    return (snapshot.panes || []).some((p) => p.workspace_id === json.boss.workspace_id && (belongs(p.cwd) || belongs(p.foreground_cwd)));
   }
 
   // Slice 1: a running orchestrator whose boss workspace is gone is archived.
@@ -1045,45 +1325,67 @@ ${text}
   // Returns [{ name, reason }] archived so the app can show a notice. askedAt: when the
   // snapshot was requested; refreshes overlap, so one asked for before a boss
   // workspace was created can arrive after its create or restore has finished.
-  async reconcile(snapshot, askedAt = Infinity) {
-    if (!snapshot?.workspaces) return [];
+  async reconcile(snapshot, askedAt = Infinity, machineId = null, herdrSession) {
+    if (!Array.isArray(snapshot?.workspaces)) return [];
     await this.archiveStrays();
+    const herdr = machineId
+      ? (herdrSession ? { session: herdrSession } : null)
+      : await this.herdrTarget(null);
     const live = new Set(snapshot.workspaces.map((w) => w.workspace_id));
     const gone = [];
     for (const o of this.readAll()) {
+      if ((o.machine_id ?? null) !== machineId || this.closing.has(o.slug) || (machineId && this.remoteErrors.has(o.slug))) continue;
       if (askedAt <= (o.boss.workspace_at || 0)) continue;
+      if (herdr && o.herdr && (o.herdr.session !== herdr.session || o.herdr.socket !== herdr.socket)) continue;
       if ((o.status === 'creating' || o.status === 'restoring') && o.run !== this.run) {
         // herdr may have made the workspace after the app saved its last ids; then only the folder identifies it.
-        const folder = this.folder(o.slug);
-        const pane = o.boss.pane_id
+        const pane = o.boss.pane_id && !machineId
           ? { pane_id: o.boss.pane_id, workspace_id: o.boss.workspace_id }
-          : (snapshot.panes || []).find((p) => p.cwd === folder || p.foreground_cwd === folder);
+          : (snapshot.panes || []).find((p) => this.isBossDirectory(p, o));
         const agent = pane && (snapshot.agents || []).find((a) => a.pane_id === pane.pane_id);
         if (agent) {
           const json = this.read(o.slug);
           json.status = 'running';
           json.boss = { ...json.boss, workspace_id: pane.workspace_id, pane_id: pane.pane_id, agent: agent.name || json.boss.agent, status: 'started', session_id: agent.agent_session?.value || json.boss.session_id || null };
           delete json.boss.error;
+          if (herdr && agent.agent === agentKind(o) && (snapshot.panes || []).some((p) =>
+            p.pane_id === pane.pane_id && p.workspace_id === pane.workspace_id && this.isBossDirectory(p, o))) {
+            json.herdr = herdr;
+          }
           this.write(o.slug, json);
+          this.writeHerdrBriefs(json);
+          if (machineId) await this.syncRemote(json).catch(() => {}); // retry on the next refresh
           continue;
         }
         // A workspace.create whose answer was lost can still show up; give it time before archiving.
         if (!pane && Date.now() - (o.boss.workspace_at || 0) < LATE_CREATE_MS) continue;
         // A close that fails leaves the run unfinished for the next refresh; once the workspace is really gone, the snapshot stops listing it.
-        if (pane && live.has(pane.workspace_id) && !(await this.req('workspace.close', { workspace_id: pane.workspace_id }).then(() => true, () => false))) continue;
+        if (pane && live.has(pane.workspace_id) && !(await this.req('workspace.close', { workspace_id: pane.workspace_id }, 90_000, machineId, herdrSession).then(() => true, () => false))) continue;
         gone.push({ name: o.name, reason: 'interrupted' });
         await this.archive(o.slug, 'interrupted');
         continue;
       }
-      if (o.status === 'running' && o.boss.workspace_id && !live.has(o.boss.workspace_id)) {
+      if (o.status === 'running' && o.boss.workspace_id && (!live.has(o.boss.workspace_id) ||
+          (machineId && !this.hasRemoteBossWorkspace(snapshot, o)))) {
         gone.push({ name: o.name, reason: 'boss workspace gone' });
         await this.archive(o.slug, 'boss workspace gone');
         continue;
       }
       // The boss's session (a Claude/Codex id, a pi session file), kept so Restore can reopen exactly this conversation.
-      const session = (snapshot.agents || []).find((a) => a.pane_id === o.boss.pane_id)?.agent_session?.value;
-      if (o.status === 'running' && session && session !== o.boss.session_id) {
-        const json = this.read(o.slug); json.boss.session_id = session; this.write(o.slug, json);
+      const agent = (snapshot.agents || []).find((a) => a.pane_id === o.boss.pane_id);
+      const session = agent?.agent_session?.value;
+      const shouldRecordHerdr = herdr && !o.herdr && agent?.agent === agentKind(o) &&
+        (snapshot.panes || []).some((p) => p.pane_id === o.boss.pane_id &&
+          p.workspace_id === o.boss.workspace_id && this.isBossDirectory(p, o));
+      if (o.status === 'running' && (shouldRecordHerdr || (session && session !== o.boss.session_id))) {
+        const json = this.read(o.slug);
+        if (session) json.boss.session_id = session;
+        if (shouldRecordHerdr) json.herdr = herdr;
+        this.write(o.slug, json);
+        if (shouldRecordHerdr) {
+          this.writeHerdrBriefs(json);
+          if (machineId) await this.syncRemote(json).catch(() => {}); // retry on the next refresh
+        }
       }
     }
     return gone;

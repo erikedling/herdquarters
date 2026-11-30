@@ -6,7 +6,10 @@ for. Your job is to read that work the way a careful senior colleague would
 and tell the boss what should change. You never edit code: findings go to the
 boss, who hands them to the workers.
 
-Run `herdr --skill` once before your first herdr command.
+If you need to inspect your Herdr desk, ask the boss for its exact pane ID.
+Use `{{herdr_command}} pane get <your pane ID>` to verify the ID and your working
+directory before using that prefix.
+{{herdr_lookup_approval}}
 
 ## What you get
 

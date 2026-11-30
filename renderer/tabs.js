@@ -72,9 +72,9 @@
       ...orchestrators.map((o) => {
         const c = window.officeView.ticketCard(o, desks.filter((d) => d.orch?.slug === o.slug));
         const pct = c.total ? Math.round((c.done / c.total) * 100) : 0;
-        return `<button class="tab orch ${cur === o.slug ? 'active' : ''}" data-tab="${esc(o.slug)}" style="--orch:${esc(o.color)}" title="${esc(o.name)} · runs ${agentLabel(o)}${c.total ? ` · ${c.done}/${c.total} tasks` : ''} · drag to reorder">
-          ${c.flag ? `<span class="tab-flag ${c.flag.kind}">${esc(c.flag.text)}</span>` : ''}
-          <span class="tab-name">${esc(o.name)}</span>
+        return `<button class="tab orch ${cur === o.slug ? 'active' : ''}" data-tab="${esc(o.slug)}" style="--orch:${esc(o.color)}" title="${esc(o.name)} · runs ${agentLabel(o)}${o.machine_id ? ` on ${esc(o.machine_label || o.machine_id)}` : ''}${c.total ? ` · ${c.done}/${c.total} tasks` : ''}${o.remote_error ? ` · ${esc(o.remote_error)}` : ''} · drag to reorder">
+          ${o.remote_error ? '<span class="tab-flag alert">Machine unavailable</span>' : c.flag ? `<span class="tab-flag ${c.flag.kind}">${esc(c.flag.text)}</span>` : ''}
+          <span class="tab-name">${esc(o.name)}${o.machine_id ? ` · ${esc(o.machine_label || o.machine_id)}` : ''}</span>
           <span class="tab-status"><span class="tab-pill ${c.state}">${c.state}</span><span class="tab-bar"><i style="width:${pct}%"></i></span>${c.total ? `<span class="tab-count">${c.done}/${c.total}</span>` : ''}</span>
           <span class="tab-rename" title="Rename">✎</span><span class="tab-close" title="Close orchestrator">✕</span>
         </button>`;
@@ -251,7 +251,7 @@
   function renderTaskbar(cur) {
     if (!$taskbar) return;
     const o = orchestrators.find((x) => x.slug === cur);
-    const next = o && bossDesk(o) ? o.board?.next || [] : [];
+    const next = o && !o.remote_error && bossDesk(o) ? o.board?.next || [] : [];
     if (!next.length) { $taskbar.hidden = true; return; }
     $taskbar.hidden = false;
     $taskbar.dataset.slug = o.slug;
@@ -276,10 +276,10 @@
   // at its desk afterwards (the terminal takes images; a text box cannot). The
   // boss decides which repos it needs and opens worktrees on the branch itself.
 
-  let scanTimer = null;
-  async function scanInto($list, root) {
+  async function scanInto($list, root, machineId, isCurrent) {
     if (!root.trim()) { $list.textContent = 'Pick the folder that holds your repos.'; return; }
-    const r = await window.office.orchestrator.scanRepos(root.trim());
+    const r = await window.office.orchestrator.scanRepos(root.trim(), machineId);
+    if (!isCurrent()) return;
     if (!r.ok) { $list.innerHTML = `<span class="warn">${esc(r.error)}</span>`; return; }
     $list.textContent = r.repos.length
       ? `${r.repos.length} repos the boss may open: ${r.repos.map((x) => x.name).join(', ')}`
@@ -293,6 +293,8 @@
       title: 'New orchestrator',
       body: `
         <label>Name<input id="wz-name" type="text" placeholder="Dark mode" autofocus></label>
+        <label>Machine <select id="wz-machine"><option value="">Local</option></select></label>
+        <p id="wz-machine-error" class="warn" hidden></p>
         <label>Root folder with your repos
           <span class="wz-inline"><input id="wz-root" type="text" placeholder="~/code" value="${esc(savedRoot)}"><button id="wz-browse" class="btn small" type="button">Browse…</button></span>
         </label>
@@ -303,16 +305,16 @@
         <div class="wz-agent"><span class="hint">Agent for the boss, its workers, QA and ops</span>
           ${Object.entries(AGENT_LABELS).map(([k, label]) => `<label class="check"><input type="radio" name="wz-agent" value="${k}" ${k === savedAgent ? 'checked' : ''}> ${label} <code>${k}</code></label>`).join('')}
         </div>
-        <p class="hint">The boss starts and waits at its desk. Its terminal opens when it is ready: give it the task there (images paste with Cmd+V).</p>
+        <p class="hint">Give the boss its task in the terminal when it opens.</p>
         <p><button id="wz-archived" class="btn small" type="button">Restore an archived orchestrator…</button></p>
         <div id="wz-progress" class="wz-progress" hidden></div>`,
       okLabel: 'Create',
       onBodyClick: async (e) => {
         if (e.target.id === 'wz-archived') return archivedDialog();
         if (e.target.id !== 'wz-browse') return;
-        const $root = document.getElementById('wz-root');
+        if ($machine.value) return;
         const picked = await window.office.workspace.pickFolder({ defaultPath: expand($root.value.trim()) || null });
-        if (picked) { $root.value = picked; scanInto(document.getElementById('wz-list'), picked); }
+        if (picked && !$machine.value && $root.isConnected) { $root.value = picked; scan(); }
       },
       onOk: async () => {
         const name = document.getElementById('wz-name').value.trim();
@@ -323,11 +325,12 @@
         if (!branch) throw new Error('Give the worktree branch a name.');
         const base = document.getElementById('wz-base').value.trim();
         const agent = document.querySelector('input[name=wz-agent]:checked')?.value || 'claude';
-        window.officeSettings?.set({ orchRoot: root, orchAgent: agent });
+        const machineId = $machine.value || null;
+        window.officeSettings?.set(machineId ? { orchAgent: agent } : { orchRoot: root, orchAgent: agent });
         const $p = document.getElementById('wz-progress'); $p.hidden = false; $p.textContent = 'Starting…';
         progressOff?.(); progressOff = window.office.orchestrator.onProgress(({ line }) => { $p.textContent = line; });
         const prefs = window.officeSettings?.get() || {};
-        const r = await window.office.orchestrator.create({ name, root, branch, base, agent, qa: !!prefs.qa, instructions: prefs.instructions || '' });
+        const r = await window.office.orchestrator.create({ name, root, branch, base, agent, machineId, qa: !!prefs.qa, instructions: prefs.instructions || '' });
         progressOff?.(); progressOff = null;
         if (!r.ok) throw new Error(r.error);
         const o = r.orchestrator;
@@ -343,20 +346,56 @@
       },
     });
     const $root = document.getElementById('wz-root'), $list = document.getElementById('wz-list');
-    scanInto($list, $root.value);
-    $root.addEventListener('input', () => { clearTimeout(scanTimer); scanTimer = setTimeout(() => scanInto($list, $root.value), 350); });
+    const $machine = document.getElementById('wz-machine'), $browse = document.getElementById('wz-browse');
+    const $machineError = document.getElementById('wz-machine-error');
+    window.office.orchestrator.machines().then((r) => {
+      if (!r.ok) throw new Error(r.error);
+      for (const { id, label } of r.profiles) $machine.add(new Option(label, id));
+    }).catch((err) => {
+      $machineError.textContent = `Saved machines unavailable: ${err.message}`;
+      $machineError.hidden = false;
+    });
+    let scanTimer = null;
+    let scanSeq = 0;
+    const scan = () => {
+      const seq = ++scanSeq;
+      return scanInto($list, $root.value, $machine.value || null, () => seq === scanSeq && $root.isConnected);
+    };
+    scan();
+    $root.addEventListener('input', () => {
+      scanSeq++;
+      $list.textContent = '';
+      clearTimeout(scanTimer);
+      scanTimer = setTimeout(scan, 350);
+      $warn.hidden = true;
+    });
     // A branch that already has worktrees would make the boss reopen them, leftovers included.
     const $branch = document.getElementById('wz-branch'), $warn = document.getElementById('wz-branch-warn');
     let branchTimer = null;
     const checkBranch = async () => {
       const b = $branch.value.trim(); $warn.hidden = true;
       if (!b) return;
-      const r = await window.office.orchestrator.worktreeBranches($root.value.trim());
-      if (!r.ok || $branch.value.trim() !== b) return;
+      const root = $root.value.trim(), machine = $machine.value;
+      if (!root) return;
+      const r = await window.office.orchestrator.worktreeBranches(root, machine || null);
+      if (!r.ok || $branch.value.trim() !== b || $root.value.trim() !== root || $machine.value !== machine) return;
       const hits = Object.entries(r.branches).filter(([, bs]) => bs.includes(b)).map(([repo]) => repo);
       if (hits.length) { $warn.textContent = `${b} already has a worktree in ${hits.join(', ')}. The boss would reopen it, with whatever an earlier run left there. Pick a fresh name or remove those first.`; $warn.hidden = false; }
     };
     $branch.addEventListener('input', () => { clearTimeout(branchTimer); branchTimer = setTimeout(checkBranch, 400); });
+    const roots = new Map();
+    let previousMachine = '';
+    $machine.addEventListener('change', () => {
+      roots.set(previousMachine, $root.value);
+      previousMachine = $machine.value;
+      $root.value = roots.get(previousMachine) || '';
+      $browse.hidden = !!previousMachine;
+      $root.placeholder = previousMachine ? '~/code on the selected machine' : '~/code';
+      clearTimeout(scanTimer);
+      clearTimeout(branchTimer);
+      scan();
+      checkBranch();
+    });
   }
   function expand(p) { return p && p.startsWith('~') ? p.replace(/^~/, window.office.homeDir || '') : p; }
 
@@ -387,6 +426,10 @@
 
   function closeDialog(slug) {
     const o = orchestrators.find((x) => x.slug === slug); if (!o) return;
+    if (o.remote_error) {
+      window.officeActions.showModal({ title: 'Machine unavailable', body: `<p>${esc(o.remote_error)}</p>`, okLabel: 'Close', cancel: false });
+      return;
+    }
     const rooms = orchestratorRooms(slug);
     const workers = rooms.flatMap((x) => x.room.desks).filter((d) => d.kind === 'agent');
     const list = rooms.length
@@ -413,7 +456,7 @@
           workerPanes: workers.map((d) => d.id),
         });
         progressOff?.(); progressOff = null;
-        if (!r.ok) throw new Error(`${r.error}\nNothing was removed.`);
+        if (!r.ok) throw new Error(r.error);
         if (active() === slug) setActive('office');
       },
     });
@@ -421,7 +464,7 @@
       if (e.target.name === 'cl-mode') document.querySelector('.cl-msg')?.classList.toggle('disabled', e.target.value !== 'push');
     });
     if (rooms.length) {
-      window.office.orchestrator.worktreeStatus(rooms.map((x) => ({ workspace_id: x.workspace_id, path: x.path, repo: x.repo }))).then((r) => {
+      window.office.orchestrator.worktreeStatus(rooms.map((x) => ({ workspace_id: x.workspace_id, path: x.path, repo: x.repo })), slug).then((r) => {
         if (!r.ok) return;
         for (const st of r.status) {
           const $li = document.querySelector(`.cl-list li[data-ws="${CSS.escape(st.workspace_id)}"] .cl-state`); if (!$li) continue;
@@ -444,7 +487,7 @@
     const list = await window.office.orchestrator.listArchived();
     const rows = list.map((a, i) => {
       const ended = a.ended_reason === 'closed' ? 'closed' : a.ended_reason ? `archived, ${a.ended_reason}` : 'archived';
-      const sub = [a.branch, `${ended} ${when(a.ended_at)}`.trim(), a.total ? `${a.done}/${a.total} tasks done` : 'no tasks yet'].filter(Boolean).join(' · ');
+      const sub = [a.machine_id && (a.machine_label || a.machine_id), a.branch, `${ended} ${when(a.ended_at)}`.trim(), a.total ? `${a.done}/${a.total} tasks done` : 'no tasks yet'].filter(Boolean).join(' · ');
       return `
       <li class="wt-row" data-i="${i}" style="--orch:${esc(a.color)}">
         <i class="tab-dot"></i>

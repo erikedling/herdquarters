@@ -82,11 +82,11 @@ const CHECK_PROMPT = 'Check Slack now: follow "One check" in your CLAUDE.md, the
 const busy = new Set(); // slugs with a start or prompt in flight
 
 // Called from every refresh. store: OrchestratorStore; client: HerdrClient.
-async function runSlack({ store, client, snapshot, now = Date.now() }) {
+async function runSlack({ store, client, snapshot, machineId = null, now = Date.now() }) {
   await Promise.all(store.list().map(async (o) => {
-    if (o.status !== 'running' || o.boss?.status !== 'started' || busy.has(o.slug)) return;
+    if ((o.machine_id ?? null) !== machineId || o.remote_error || o.status !== 'running' || o.boss?.status !== 'started' || busy.has(o.slug)) return;
     const slack = o.slack || {};
-    const folder = store.slackFolder(o.slug);
+    const folder = machineId ? `${o.folder}/slack` : store.slackFolder(o.slug);
     const agent = findSlackAgent(snapshot, folder, slackAgent(o.slug));
     const action = slackDue({ watches: (slack.watches || []).length, slack, agent, now });
     if (action === 'none') return;
@@ -94,11 +94,12 @@ async function runSlack({ store, client, snapshot, now = Date.now() }) {
     try {
       if (action === 'start') {
         store.slackTick(o.slug, { started_at: now, phase: null });
-        store.prepareSlack(o.slug);
+        await store.prepareSlack(o.slug);
         const tab = await client.request('tab.create', { workspace_id: o.boss.workspace_id, cwd: folder, label: 'slack', focus: false });
         const pane = tab.root_pane?.pane_id || tab.pane?.pane_id;
         if (!pane) throw new Error('tab.create returned no pane');
-        await store.startAgent(pane, slackAgent(o.slug));
+        if (machineId) await store.startAgent(pane, slackAgent(o.slug), [], 'claude', machineId);
+        else await store.startAgent(pane, slackAgent(o.slug));
       } else if (action === 'clear') {
         // Typed, not pasted: a pasted "/clear" would be sent to Claude as text.
         await client.request('pane.send_text', { pane_id: agent.pane_id, text: '/clear' });

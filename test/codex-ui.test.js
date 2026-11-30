@@ -13,6 +13,7 @@ test('the orchestrator wizard offers Codex, restores its saved selection and sen
     tabs: '', taskbar: '', 'wz-root': '/repos', 'wz-name': 'Codex Team',
     'wz-branch': 'feature/codex', 'wz-base': '', 'wz-list': '',
     'wz-branch-warn': '', 'wz-progress': '',
+    'wz-machine': '', 'wz-machine-error': '', 'wz-browse': '',
   }).map(([id, value]) => [id, element(value)]));
   let prefs = { orchAgent: 'codex', orchRoot: '/repos' };
   let modal, created;
@@ -20,6 +21,7 @@ test('the orchestrator wizard offers Codex, restores its saved selection and sen
     officeSettings: { get: () => prefs, set: (patch) => Object.assign(prefs, patch) },
     officeActions: { showModal: (options) => { modal = options; } },
     office: { orchestrator: {
+      machines: async () => ({ ok: true, profiles: [] }),
       scanRepos: async () => ({ ok: true, repos: [] }),
       onProgress: () => () => {},
       create: async (spec) => { created = spec; return { ok: true, orchestrator: { slug: 'codex-team', boss: { status: 'started' } } }; },

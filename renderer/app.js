@@ -122,11 +122,12 @@ function buildModel(snapshot) {
 
   for (const ws of snapshot.workspaces || []) {
     const wt = ws.worktree;
-    const floorKey = wt?.repo_key || `label:${ws.label}`;
+    const floorKey = wt?.repo_key || (ws.machineId ? ws.workspace_id : `label:${ws.label}`);
     const floorName = wt?.repo_name || ws.label;
     if (!floors.has(floorKey)) {
       floors.set(floorKey, {
         key: floorKey, name: floorName, order: orderIndex(memory.floorOrder, floorKey), rooms: [],
+        machineId: ws.machineId,
         repoKey: wt?.repo_key || null,
         sourceWorkspaceId: wt ? ws.workspace_id : null,
         canManage: !!wt,
@@ -136,6 +137,7 @@ function buildModel(snapshot) {
     const branch = wt ? branchFor(wt.repo_key, wt.checkout_path) : null;
     const room = {
       id: ws.workspace_id,
+      machineId: ws.machineId,
       branch: branch || null,
       label: branch || (wt ? (isLinked ? basename(wt.checkout_path) : 'main checkout') : ws.label),
       sub: wt ? (isLinked ? basename(wt.checkout_path) : 'main checkout') : '',
@@ -153,6 +155,8 @@ function buildModel(snapshot) {
       const pose = poseFor(pane, agent, snapshot.focused_pane_id);
       room.desks.push({
         id: pane.pane_id,
+        machineId: ws.machineId,
+        machineLabel: ws.machineLabel,
         slot: assignSlot(ws.workspace_id, pane.pane_id),
         pose,
         character: agent ? assignCharacter(pane.pane_id) : null,
@@ -304,7 +308,7 @@ function viewFloors(floors) {
   const tab = window.officeTabs?.active() || 'office';
   if (tab === 'office') return window.officeView.officeFloors(floors);
   if (!lastOrchestrators.some((x) => x.slug === tab)) return window.officeView.officeFloors(floors);
-  return window.officeView.orchestratorFloors(floors, tab);
+  return window.officeView.orchestratorFloors(floors, tab, lastOrchestrators.find((o) => o.slug === tab));
 }
 
 // Re-render everything for the current tab from the last model.
@@ -369,7 +373,7 @@ function renderBuilding(floors) {
     const n = floor.rooms.reduce((acc, r) => acc + r.desks.filter((d) => d.pose !== 'empty').length, 0);
     const c = floor.closed?.length || 0;
     const labelHTML = floor.isBoss
-      ? `<span class="floor-name" title="${escapeHtml(floor.name)}">${escapeHtml(floor.name)}</span><div class="boss-wall">${whiteboardHTML(floor.orchestrator)}${slackSignHTML(floor.orchestrator)}</div>`
+      ? `<span class="floor-name" title="${escapeHtml(floor.orchestrator.remote_error || floor.name)}">${escapeHtml(floor.name)}${floor.orchestrator.remote_error ? ' · machine unavailable' : ''}</span><div class="boss-wall">${whiteboardHTML(floor.orchestrator)}${slackSignHTML(floor.orchestrator)}</div>`
       : `<span class="floor-name">${escapeHtml(floor.name)}</span><span class="floor-count">${n} ${n === 1 ? 'agent' : 'agents'}</span>`
       + (floor.canManage ? `<div class="floor-actions">
           <button class="btn small floor-add" title="Create a new worktree on ${escapeHtml(floor.name)}">+ worktree</button>
@@ -414,7 +418,7 @@ function renderBuilding(floors) {
       $door.title = room.path || room.label;
       // A boss room closes with its orchestrator tab. Any other room can be
       // closed; only a linked worktree can also be removed from disk.
-      $door.querySelector('.door-actions').innerHTML = (room.path ? `<button class="icon-btn room-edit" title="Open in editor">‹›</button>` : '')
+      $door.querySelector('.door-actions').innerHTML = (room.path && !room.machineId ? `<button class="icon-btn room-edit" title="Open in editor">‹›</button>` : '')
         + `<button class="icon-btn room-add" title="New terminal in this room">+</button>`
         + (room.isBoss ? '' : `<button class="icon-btn room-close" title="${room.isLinked ? 'Close this room (keeps the worktree on disk)' : 'Close this repo (keeps the checkout on disk)'}">–</button>`)
         + (room.isLinked ? `<button class="icon-btn danger room-remove" title="Remove this worktree from disk">✕</button>` : '');
@@ -612,7 +616,7 @@ function boardTooltipHTML(o) {
 // Reception sees the whole office, whatever tab is open: a ticket for a desk
 // on another tab switches there when clicked.
 function renderReception(floors) {
-  const needs = window.officeView.needsAttention(floors);
+  const needs = window.officeView.needsAttention(floors).filter((d) => !d.machineId || d.orch);
   // A boss with questions on its board: one ticket, however many there are.
   // Click: its tab and its terminal, where the user answers.
   const questions = lastOrchestrators.filter((o) => o.board?.questions?.length && o.boss?.pane_id).map((o) => {
@@ -667,8 +671,8 @@ function openDesk(paneId) {
   if (!d) return;
   window.office.focusPane(d.id);
   window.officeTabs?.rememberDesk(d.id);
-  window.officeTerminal.open({ paneId: d.id, title: d.kind === 'shell' ? 'Terminal' : d.title, floor: d.floor, room: d.room, pose: d.pose, kind: d.kind })
-    .then(() => window.officeSidebar?.refresh(), () => window.officeSidebar?.refresh());
+  window.officeTerminal.open({ paneId: d.id, machineLabel: d.machineLabel, title: d.kind === 'shell' ? 'Terminal' : d.title, floor: d.floor, room: d.room, pose: d.pose, kind: d.kind })
+    .then(() => window.officeSidebar?.refresh(), (err) => showModal({ title: 'Could not open terminal', body: `<p>${escapeHtml(err.message)}</p>`, okLabel: 'Close', cancel: false }));
 }
 $building.addEventListener('click', (e) => {
   const $btn = e.target.closest('button');
@@ -764,7 +768,8 @@ async function hireAgent(desk, kind = null) {
     okLabel: 'Start',
     onOk: async () => {
       const k = kind || document.querySelector('input[name=hire-kind]:checked')?.value || 'claude';
-      const r = await window.office.pane.startAgent({ pane_id: desk.id, name: `${k}-${desk.id.replace(':', '-')}`, kind: k });
+      const paneName = desk.id.split(':').slice(-2).join('-');
+      const r = await window.office.pane.startAgent({ pane_id: desk.id, name: `${k}-${paneName}`, kind: k });
       if (!r.ok) throw new Error(r.error);
     },
   });
@@ -1105,7 +1110,7 @@ function syncPeople() {
   const names = window.CHARACTER_NAMES || [];
   if (!names.length || !lastOrchestrators.length) return;
   const people = {};
-  for (const o of lastOrchestrators) people[o.slug] = [];
+  for (const o of lastOrchestrators) if (!o.remote_error) people[o.slug] = [];
   for (const d of lastDesks) {
     if (!d.orch || d.character == null || !people[d.orch.slug]) continue;
     people[d.orch.slug].push({ name: names[d.character % names.length], agent: d.agentName, role: d.role, repo: d.role === 'worker' ? d.floor : '' });

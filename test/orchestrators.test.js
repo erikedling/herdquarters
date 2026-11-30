@@ -1206,3 +1206,53 @@ test('setInstructions() rewrites the brief in the file each orchestrator\'s kind
   assert.match(fs.readFileSync(path.join(s.folder('cx'), 'AGENTS.md'), 'utf8'), /Be brief\./);
   assert.ok(!fs.existsSync(path.join(s.folder('cx'), 'CLAUDE.md')));
 });
+
+
+test('a Local boss and its workers use the app socket and explicit panes with no Herdr markers', async (t) => {
+  const previousBin = process.env.HERDR_BIN;
+  process.env.HERDR_BIN = 'herdr';
+  t.after(() => {
+    if (previousBin === undefined) delete process.env.HERDR_BIN;
+    else process.env.HERDR_BIN = previousBin;
+  });
+  let readyBrief;
+  let nextPane = 'w2:p1';
+  const client = fakeClient({
+    'workspace.create': () => ({ workspace: { workspace_id: nextPane.split(':')[0] }, root_pane: { pane_id: nextPane } }),
+    'agent.start': () => { readyBrief = fs.readFileSync(path.join(s.folder('local-session'), 'AGENTS.md'), 'utf8'); },
+  });
+  client.socketPath = path.join(tmp(), 'named session.sock');
+  const { s } = storeWith(client);
+  const created = await s.create({ name: 'Local session', root: tmp(), branch: 'feature/test', agent: 'codex' });
+  const prefix = s.herdrCommand(created);
+  assert.ok(prefix.startsWith(`/usr/bin/env HERDR_SOCKET_PATH='${client.socketPath}' /bin/sh -c `));
+  const fixtureHome = tmp();
+  const bin = path.join(fixtureHome, '.local', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'herdr'), '#!/bin/sh\nprintf "%s\\0" "$HERDR_SOCKET_PATH" "$@"\n', { mode: 0o755 });
+  const execFile = require('node:util').promisify(require('node:child_process').execFile);
+  const lookup = readyBrief.split('\n').find((line) => line.startsWith(prefix) && line.includes(' pane get '));
+  const { stdout } = await execFile('/bin/sh', ['-c', lookup], {
+    env: { HOME: fixtureHome, PATH: path.join(fixtureHome, 'empty-path') },
+  });
+  assert.deepEqual(stdout.split('\0'), [client.socketPath, 'pane', 'get', 'w2:p1', '']);
+  process.env.HERDR_BIN = path.join(bin, 'herdr');
+  const explicit = s.herdrCommand(created);
+  assert.ok(explicit.endsWith(` '${process.env.HERDR_BIN}'`));
+  process.env.HERDR_BIN = 'herdr';
+  assert.deepEqual(created.herdr, { socket: client.socketPath });
+  assert.ok(readyBrief.includes(`${prefix} pane get 'w2:p1'`));
+  assert.ok(readyBrief.includes(`${prefix} pane get <worker pane ID>`));
+  assert.ok(readyBrief.includes('--workspace <worker workspace ID>'));
+  assert.ok(!readyBrief.includes('$HERDR_WORKSPACE_ID'));
+  assert.ok(readyBrief.includes('foreground_cwd'));
+  assert.ok(readyBrief.includes('stop and report the blocker'));
+  assert.equal(readyBrief.split('ordinary per-command approval path for this exact read-only lookup').length - 1, 2,
+    'boss and worker use the same approval recovery');
+  await s.close(created.slug, {}, null);
+  nextPane = 'w7:p4';
+  const restored = await s.restore(s.listArchived()[0].id);
+  assert.deepEqual(restored.herdr, created.herdr);
+  assert.ok(readyBrief.includes(`${prefix} pane get 'w7:p4'`));
+  assert.ok(!readyBrief.includes('w2:p1'));
+});
