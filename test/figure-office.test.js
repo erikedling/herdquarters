@@ -195,3 +195,131 @@ test('the phone, its handset and bubble leave room for the role sign above the c
     }
   }
 });
+
+const PAPER = '#fffdf5';
+const ctx = (extra) => ({ ctx: { pile: 'none', ...extra } });
+test('a desk shows a bigger paper pile for each context step, and none without one', () => {
+  const w = load();
+  const paper = (opts) => pixels(w.figureOfficeSVG('working', 2, opts)).filter((p) => p.fill === PAPER);
+  assert.strictEqual(paper({}).length, 0);
+  assert.strictEqual(paper(ctx({ pile: 'none' })).length, 0);
+  const counts = ['small', 'tall', 'spill'].map((pile) => paper(ctx({ pile })).length);
+  assert.ok(counts[0] > 0 && counts[0] < counts[1] && counts[1] < counts[2], counts.join(' < '));
+  assert.ok(paper(ctx({ pile: 'spill' })).some((p) => p.y > 34), 'a full pile spills off the desk');
+  assert.ok(paper(ctx({ pile: 'tall' })).every((p) => p.y <= 32), 'a tall one stays on the desktop');
+  for (const pose of ['idle', 'blocked', 'done', 'away']) assert.ok(pixels(w.figureOfficeSVG(pose, 2, ctx({ pile: 'small' }))).some((p) => p.fill === PAPER), pose);
+});
+
+test('the pile keeps clear of the laptop, the status light and the mug', () => {
+  const w = load();
+  const bare = pixels(w.figureOfficeSVG('working', 2, {}));
+  const px = pixels(w.figureOfficeSVG('working', 2, ctx({ pile: 'spill' })));
+  const at = (list, x, y) => list.filter((p) => p.x === x && p.y === y).pop()?.fill;
+  for (const [x, y] of [[34, 31], [35, 32], [20, 30], [10, 31]]) assert.strictEqual(at(px, x, y), at(bare, x, y), `${x},${y}`);
+});
+
+test('a sweep draws the old pile and a bin once, outside the desk scene', () => {
+  const w = load();
+  assert.doesNotMatch(w.figureOfficeSVG('working', 2, ctx({ pile: 'tall' })), /pile-sweep/);
+  const svg = w.figureOfficeSVG('working', 2, ctx({ from: 'spill' }));
+  const g = group(svg, '<g class="pile-sweep">');
+  assert.ok(g && group(g, '<g class="swept">'));
+  assert.ok(pixels(group(g, '<g class="swept">')).some((p) => p.fill === PAPER));
+  assert.strictEqual(pixels(svg.replace(g, '')).filter((p) => p.fill === PAPER).length, 0, 'the desk itself is tidy');
+});
+
+test('the "compact?" note sits on the desk front, below everything on the desktop', () => {
+  const w = load();
+  assert.doesNotMatch(w.figureOfficeSVG('working', 2, ctx({ pile: 'spill' })), /compact-note/);
+  for (const opts of [{ tag: '#ff7ab6' }, { boss: true }, { phone: true }, { phone: true, ring: true }]) {
+    for (const pose of ['working', 'idle', 'blocked', 'done']) {
+      const svg = w.figureOfficeSVG(pose, 2, { ...opts, ...ctx({ pile: 'spill', full: true }) });
+      const note = group(svg, '<g class="compact-note">');
+      assert.ok(note && /compact\?/.test(note), `${JSON.stringify(opts)} ${pose}`);
+      const px = pixels(note);
+      // The desktop and all on it (pile, flag, lamp, phone) end at y 34 and the
+      // nameplate at 43; the legs are at x 8-9 and 34-35, the battery at x 0-4,
+      // the spilled sheet on the floor from x 38.
+      assert.ok(px.every((p) => p.y >= 44 && p.x >= 10 && p.x <= 33), 'clear of the desktop, nameplate, legs, battery and floor sheet');
+      assert.match(note, /textLength="18"/, 'the word fits the note');
+    }
+  }
+});
+
+test('the energy battery has one segment per quarter of charge in the level’s colour, and recharges in four frames', () => {
+  const w = load();
+  assert.doesNotMatch(w.figureOfficeSVG('working', 2, ctx({})), /bat-seg/);
+  const svg = w.figureOfficeSVG('working', 2, ctx({ battery: { segments: 2, level: 2 } }));
+  assert.strictEqual(svg.match(/class="bat-seg bat-l2"/g).length, 2);
+  const recharge = w.figureOfficeSVG('working', 2, ctx({ battery: { segments: 4, level: 0 }, batteryFrom: { segments: 1, level: 3 } }));
+  const frames = group(recharge, '<g class="ctx-change">');
+  assert.deepStrictEqual([1, 2, 3, 4].map((i) => (group(frames, `<g class="cf cf${i}"`).match(/bat-seg/g) || []).length), [1, 2, 3, 4]);
+  assert.ok(group(recharge, '<g class="ctx-after">'));
+});
+
+test('too much work: a working agent sweats and steams, one asking for help has a still drop, the rest nothing', () => {
+  const w = load();
+  assert.doesNotMatch(w.figureOfficeSVG('working', 2, ctx({ pile: 'spill' })), /class="sweat/, 'only when full');
+  for (const opts of [{ tag: '#ff7ab6' }, { boss: true }, { phone: true }]) {
+    const svg = w.figureOfficeSVG('working', 2, { ...opts, ...ctx({ full: true }) });
+    const sweat = group(svg, '<g class="sweat">');
+    assert.ok(sweat, JSON.stringify(opts));
+    assert.strictEqual((sweat.match(/class="drop/g) || []).length, opts.phone ? 1 : 2, 'on a call one drop, on the side away from the handset');
+    assert.strictEqual((sweat.match(/class="puff/g) || []).length, 2);
+  }
+  for (const pose of ['blocked', 'alert']) {
+    const still = group(w.figureOfficeSVG(pose, 2, ctx({ full: true })), '<g class="sweat still">');
+    assert.ok(still && (still.match(/class="drop/g) || []).length === 1 && !/puff/.test(still), pose);
+  }
+  for (const pose of ['idle', 'unknown', 'done', 'away', 'empty']) assert.doesNotMatch(w.figureOfficeSVG(pose, 2, ctx({ full: true })), /class="sweat/, pose);
+});
+
+test('sweat and steam keep clear of the head, hair, code, lamp, flag, phone and call bubble as they move', () => {
+  const w = load();
+  const key = (p) => `${p.x},${p.y}`;
+  for (const opts of [{ tag: '#ff7ab6' }, { boss: true }, { phone: true }]) {
+    for (let c = 0; c < w.CHARACTERS.length; c++) {
+      const svg = w.figureOfficeSVG('working', c, { ...opts, ...ctx({ full: true }) });
+      const sweat = group(svg, '<g class="sweat">');
+      const rest = svg.replace(sweat, '');
+      const taken = new Set();
+      // office.css sways the head a column, dips the body a row and lifts the code up to 9 rows
+      const person = group(rest, '<g class="person');
+      for (const p of pixels(person)) for (const dx of [-1, 0, 1]) for (const dy of [0, 1]) taken.add(key({ x: p.x + dx, y: p.y + dy }));
+      const codeStart = rest.indexOf('<g class="code-line');
+      for (const p of pixels(codeStart < 0 ? '' : rest.slice(codeStart))) for (let dy = 0; dy <= 9; dy++) taken.add(key({ x: p.x, y: p.y - dy }));
+      for (const p of pixels(rest.replace(person, ''))) taken.add(key(p));
+      // drops fall up to 2 rows, puffs rise up to 5
+      const moving = [
+        ...[...sweat.matchAll(/<g class="drop[^"]*">([\s\S]*?)<\/g>/g)].flatMap((m) => pixels(m[1]).flatMap((p) => [0, 1, 2].map((dy) => ({ x: p.x, y: p.y + dy })))),
+        ...[...sweat.matchAll(/<g class="puff[^"]*">([\s\S]*?)<\/g>/g)].flatMap((m) => pixels(m[1]).flatMap((p) => [0, 1, 2, 3, 4, 5].map((dy) => ({ x: p.x, y: p.y - dy })))),
+      ];
+      const hits = moving.filter((p) => taken.has(key(p)));
+      assert.deepStrictEqual(hits, [], `${JSON.stringify(opts)} ${w.CHARACTER_NAMES[c]}`);
+      assert.ok(moving.every((p) => p.y >= 0), 'inside the picture');
+      // the QA, Ops and Slack signs over the chair (see the phone test above)
+      assert.ok(moving.every((p) => !(p.x <= 14 && p.y >= 12 && p.y <= 17)), 'clear of the role sign');
+    }
+  }
+});
+
+test('the still drop of someone asking for help keeps clear of them and of the role sign', () => {
+  const w = load();
+  for (const pose of ['blocked', 'alert']) {
+    for (let c = 0; c < w.CHARACTERS.length; c++) {
+      const svg = w.figureOfficeSVG(pose, c, { boss: true, ...ctx({ full: true }) });
+      const still = group(svg, '<g class="sweat still">');
+      const person = pixels(group(svg, '<g class="person').replace(still, ''));
+      for (const p of pixels(still)) {
+        assert.ok(!person.some((q) => near(p, q)), `${pose} ${w.CHARACTER_NAMES[c]} a pixel clear`);
+        assert.ok(!(p.x <= 14 && p.y >= 12 && p.y <= 17), 'clear of the role sign');
+      }
+    }
+  }
+});
+
+test('reduced motion hangs the drops still and drops the steam', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/office.css'), 'utf8');
+  const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(reduced.slice(0, reduced.indexOf('\n}')), /\.sweat \.drop \{ animation: none; \}[\s\S]*\.sweat \.puff \{ display: none; \}/);
+});

@@ -236,6 +236,75 @@
   ];
   const own = (list, character) => list[((character % list.length) + list.length) % list.length];
 
+  // ---- how full the agent's context window is (view.js deskContext) ----
+  // opts.ctx: { pile, from, full, battery, batteryFrom }. full (65% and up) puts up the note and makes the agent sweat. pile and from are
+  // PILES names; from is the pile before a compaction, swept away once.
+  const paint = (g, rows, x, y, pal) => rows.forEach((row, j) => { for (let i = 0; i < row.length; i++) if (pal[row[i]]) g.set(x + i, y + j, pal[row[i]]); });
+  // The new state shows once the change has played (office.css); reduced motion shows it straight away.
+  function changing(current, frames) {
+    return `<g class="ctx-after">${current}</g><g class="ctx-change">${frames.map((f, i) => `<g class="cf cf${i + 1}"${i ? ' visibility="hidden"' : ''}>${f}</g>`).join('')}</g>`;
+  }
+
+  // Paper piling up right of the laptop, bottom row on the desktop. P is a
+  // sheet, T its writing, L an edge seen side-on. A full pile spills over the
+  // edge and onto the floor.
+  const PAPER = { P: '#fffdf5', T: '#9aa3bd', L: '#c9cfdc' };
+  const PILES = {
+    small: ['.PPPPP.', '.PTTPP.', '.LLLLL.', 'PPPPPP.', 'LLLLLL.'],
+    tall: ['..PPPPP', '..PTTPP', '..LLLLL', '.PPPPP.', '.LLLLL.', '..PPPPP', '..LLLLL', 'PPPPPP.', 'LLLLLL.'],
+    spill: ['..PPPPP.', '..PTTPP.', '..LLLLL.', '.PPPPP..', '.LLLLL..', '..PPPPPP', '..LLLLLL', '.PPPPPP.', '.LLLLLL.', 'PPPPPPP.', 'LLLLLLL.'],
+  };
+  const LOOSE = [[['PPP..', '.PPPP'], 35, 33], [['.PPPP', 'PPTPL'], 38, 48]];
+  const PILE_X = 27, PILE_BOTTOM = 32;
+  function pile(state) {
+    const rows = PILES[state], g = new Grid();
+    if (!rows) return '';
+    paint(g, rows, PILE_X, PILE_BOTTOM - rows.length + 1, PAPER);
+    if (state === 'spill') for (const [sheet, x, y] of LOOSE) paint(g, sheet, x, y, PAPER);
+    return g.svg();
+  }
+  // After a compaction the old pile slides off the desk into a bin beside it;
+  // office.css plays it once, then hides the bin.
+  const BIN = ['KKKKKK', '.MmMm.', '.MmMm.', '.MmMm.', '.MmMm.', '.MmMm.', '.KKKK.'];
+  const BIN_PAL = { K: '#5a5d6e', M: '#9aa3bd', m: '#7d84a3' };
+  function sweep(state) {
+    const rows = PILES[state];
+    if (!rows) return '';
+    const papers = new Grid(); paint(papers, rows, PILE_X, PILE_BOTTOM - rows.length + 1, PAPER);
+    const bin = new Grid(); paint(bin, BIN, 38, 43, BIN_PAL);
+    return `<g class="pile-sweep"><g class="swept">${papers.svg()}</g>${bin.svg()}</g>`;
+  }
+
+  // A sticky note on the front of the desk, under the nameplate: everything
+  // on the desktop (pile, flag, lamp, phone) keeps its place.
+  function compactNote() {
+    const g = new Grid();
+    g.p(11, 44, 22, 7, '#ffe27a'); g.p(11, 44, 22, 1, '#f2c531'); g.p(12, 51, 21, 1, 'rgba(43,45,66,.25)');
+    // textLength keeps the word inside the note whatever font the system picks.
+    return `<g class="compact-note">${g.svg()}<text x="22" y="49.6" text-anchor="middle" textLength="18" lengthAdjust="spacingAndGlyphs" font-family="${FONT}" font-size="4" font-weight="800" fill="${INK}">compact?</text></g>`;
+  }
+
+  // The agent's energy: a battery left of the desk, full for an empty context
+  // window. Segments take the theme's colours through office.css.
+  const BAT_FILL = ['#38c172', '#f2c531', '#f0862e', '#e4573d'];
+  function battery(b) {
+    const g = new Grid();
+    g.p(1, 36, 3, 1, '#5a5d6e'); g.rect(0, 37, 5, 10, '#5a5d6e'); g.rect(1, 38, 3, 8, '#e3e7ef');
+    let segs = '';
+    for (let k = 0; k < b.segments; k++) segs += `<rect class="bat-seg bat-l${b.level}" x="1" y="${44 - 2 * k}" width="3" height="2" fill="${BAT_FILL[b.level]}"/>`;
+    return g.svg() + segs;
+  }
+  // Four frames from the charge before the compaction to the charge now.
+  const between = (from, to) => [0, 1, 2, 3].map((i) => Math.round(from + (to - from) * i / 3));
+  function energy(ctx) {
+    if (!ctx?.battery) return '';
+    const now = battery(ctx.battery);
+    if (!ctx.batteryFrom) return `<g class="ctx-bar">${now}</g>`;
+    const segs = between(ctx.batteryFrom.segments, ctx.battery.segments);
+    const levels = between(ctx.batteryFrom.level, ctx.battery.level);
+    return `<g class="ctx-bar">${changing(now, segs.map((n, i) => battery({ segments: n, level: levels[i] })))}</g>`;
+  }
+
   // What sits on the desktop: mug, the person's own item, laptop, status
   // light, the orchestrator's flag, the boss's lamp. lid: 'open' (facing us)
   // | 'none'. opts.character: whose desk, for the mug and the item (none on
@@ -257,7 +326,7 @@
       g.rr(18, 27, 8, 6, pose === 'empty' ? '#c9cfdc' : '#d5dbe8'); g.p(21, 29, 2, 2, WHITE);
       if (pose === 'working' && !opts.phone) glow = '<rect class="glow" x="19" y="27" width="6" height="1" fill="#9fd3ff"/>';
     }
-    return g.svg() + glow + (pose === 'idle' && !opts.phone ? steam() : '') + (opts.phone ? phone(opts) : '');
+    return pile(opts.ctx?.pile) + g.svg() + glow + (pose === 'idle' && !opts.phone ? steam() : '') + (opts.phone ? phone(opts) : '');
   }
 
   // ---- the Slack watcher's red rotary phone, where the mug and item would be ----
@@ -371,6 +440,26 @@
     return CODE_LINES.map((runs, i) => `<g class="code-line l${i + 1}">${runs.map(([dx, w, c]) => `<rect x="${CODE_X + dx}" y="21" width="${w}" height="1" fill="${c}"/>`).join('')}</g>`).join('');
   }
 
+  // Too much work (opts.ctx.full): sweat flies off the head and
+  // steam puffs off the top of it while the agent works (office.css); someone
+  // standing to ask for help has one still drop. Drops go left of the head:
+  // right of it there is only room for the code. On a call the handset is on
+  // the left, so the drop goes right. All keep clear of the swaying head, the
+  // widest hair, the role sign over the chair and the call bubble.
+  const SWEAT = { b: '#5db8ff', w: '#d8f0ff' };
+  const DROP = ['.b', 'bw', 'bb'];
+  const PUFF = { p: '#d5dce8', e: '#8f97b8' };
+  const PUFFS = [['.pp.', 'pppe', '.ee.'], ['.p.', 'ppe', '.e.']];
+  const drop = (x, y, cls) => `<g class="${cls}">${sprite(DROP, x, y, SWEAT).svg()}</g>`;
+  function strain(pose, opts) {
+    if (!opts.ctx?.full) return '';
+    if (pose === 'blocked' || pose === 'alert') return `<g class="sweat still">${drop(12, 19, 'drop')}</g>`;
+    if (pose !== 'working') return '';
+    const drops = opts.phone ? drop(30, 17, 'drop d1') : drop(11, 19, 'drop d1') + drop(8, 22, 'drop d2');
+    const puffs = `<g class="puff p1">${sprite(PUFFS[0], 16, 9, PUFF).svg()}</g><g class="puff p2">${sprite(PUFFS[1], 25, 10, PUFF).svg()}</g>`;
+    return `<g class="sweat">${drops}${puffs}</g>`;
+  }
+
   function scene(pose, ch, name, opts) {
     const boss = !!opts.boss;
     if (!ch || pose === 'empty' || pose === 'away') {
@@ -384,13 +473,13 @@
     if (pose === 'blocked' || pose === 'alert') {
       // on their feet behind the desk, hand up; the chair pushed back
       return chair(boss, 3)
-        + `<g class="person pose-${pose}">${standing(ch, 16, 15, 'raise', bubble(pose, 32, 2))}</g>`
+        + `<g class="person pose-${pose}">${standing(ch, 16, 15, 'raise', bubble(pose, 32, 2))}${strain(pose, opts)}</g>`
         + deskFront(pose, name, opts) + deskTop(pose, opts, 'none');
     }
-    if (opts.phone && pose === 'working') return onCall(ch, name, opts);
+    if (opts.phone && pose === 'working') return onCall(ch, name, opts) + strain(pose, opts);
     if (opts.phone && opts.hangUp && (pose === 'idle' || pose === 'unknown')) return hangUp(ch, pose, name, opts);
     const s = seated(pose, ch);
-    return chair(boss) + s.person + deskFront(pose, name, opts) + deskTop(pose, opts, 'open') + s.hands + (pose === 'working' ? code() : '');
+    return chair(boss) + s.person + deskFront(pose, name, opts) + deskTop(pose, opts, 'open') + s.hands + (pose === 'working' ? code() : '') + strain(pose, opts);
   }
 
   // A worker standing in the boss's room with a question bubble in the
@@ -413,7 +502,7 @@
     // A desk with someone at it (or out at the boss) has their own mug and item.
     const deskOpts = ch && pose !== 'empty' ? { ...opts, character } : opts;
     return `<svg class="figure figure-office" viewBox="0 0 ${W} ${H}" width="${W * U}" height="${H * U}" shape-rendering="crispEdges" aria-hidden="true">
-      ${scene(pose, ch, name, deskOpts)}
+      ${scene(pose, ch, name, deskOpts)}${opts.ctx?.full ? compactNote() : ''}${energy(opts.ctx)}${opts.ctx?.from ? sweep(opts.ctx.from) : ''}
     </svg>`;
   };
 })();
