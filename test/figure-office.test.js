@@ -27,6 +27,14 @@ function group(svg, open) {
 const pixels = (svg) => [...svg.matchAll(/<rect x="(-?\d+)" y="(-?\d+)" width="(\d+)" height="(\d+)" fill="([^"]+)"/g)]
   .flatMap((r) => Array.from({ length: +r[3] * +r[4] }, (_, i) => ({ x: +r[1] + (i % +r[3]), y: +r[2] + Math.floor(i / +r[3]), fill: r[5] })));
 const near = (a, b) => Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1;
+// What everyone wears in each Move HQ location (location-art.js), and null for the Office.
+function wears() {
+  const window = {};
+  const document = { getElementById: () => null, createElement: () => ({}), head: { appendChild() {} }, body: { dataset: {} } };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../renderer/location-art.js'), 'utf8'), vm.createContext({ window, document }), { filename: 'location-art.js' });
+  const art = window.officeLocationArt;
+  return [['office', null], ...Object.keys(art.ART).map((id) => { art.set(id); return [id, art.wear()]; })];
+}
 
 test('idle and working seated poses differ in posture, not just screen colour', () => {
   const w = load();
@@ -302,12 +310,20 @@ test('dizzy eyes replace the usual ones, inside the face', () => {
   }
 });
 
-test('the chicks and stars circle clear of the head, hair, code, lamp, flag, handset, call bubble and role sign, for every character', () => {
+test('dizzy eyes draw over what a Move HQ location gives everyone to wear', () => {
+  const w = load();
+  for (const [id, wear] of wears().slice(1)) {
+    const head = group(w.figureOfficeSVG('working', 0, { wear, ...ctx({ full: true }) }), '<g class="head">');
+    assert.ok(head.indexOf(wear(16, 17)) >= 0 && head.indexOf(wear(16, 17)) < head.indexOf('<g class="dizzy-eyes">'), id);
+  }
+});
+
+test('the chicks and stars circle clear of the head, hair, hats, code, lamp, flag, handset, call bubble and role sign, for every character in every location', () => {
   const w = load();
   const key = (p) => `${p.x},${p.y}`;
-  for (const opts of [{ tag: '#ff7ab6' }, { boss: true }, { phone: true }]) {
+  for (const [id, wear] of wears()) for (const opts of [{ tag: '#ff7ab6' }, { boss: true }, { phone: true }]) {
     for (let c = 0; c < w.CHARACTERS.length; c++) {
-      const svg = w.figureOfficeSVG('working', c, { ...opts, ...ctx({ full: true }) });
+      const svg = w.figureOfficeSVG('working', c, { ...opts, wear, ...ctx({ full: true }) });
       const birds = group(svg, '<g class="dizzy-birds">');
       const rest = svg.replace(birds, '');
       const taken = new Set();
@@ -318,7 +334,7 @@ test('the chicks and stars circle clear of the head, hair, code, lamp, flag, han
       for (const p of pixels(codeStart < 0 ? '' : rest.slice(codeStart))) for (let dy = -1; dy <= 10; dy++) for (const dx of [-1, 0, 1]) taken.add(key({ x: p.x + dx, y: p.y - dy }));
       for (const p of pixels(rest.replace(person, ''))) for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) taken.add(key({ x: p.x + dx, y: p.y + dy }));
       const px = pixels(birds);
-      assert.deepStrictEqual(px.filter((p) => taken.has(key(p))), [], `${JSON.stringify(opts)} ${w.CHARACTER_NAMES[c]}`);
+      assert.deepStrictEqual(px.filter((p) => taken.has(key(p))), [], `${id} ${JSON.stringify(opts)} ${w.CHARACTER_NAMES[c]}`);
       assert.ok(px.every((p) => p.y >= 0 && !(p.x <= 14 && p.y >= 12 && p.y <= 17)), 'inside the picture and clear of the role sign');
     }
   }
