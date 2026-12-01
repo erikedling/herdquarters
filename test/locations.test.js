@@ -174,3 +174,17 @@ test('a character with their own headphones wears only the location\'s pair', ()
   const other = window.CHARACTERS.findIndex((ch) => !(ch.extras || []).includes('headphones'));
   assert.strictEqual(window.figureOfficeSVG('working', other, { wear: () => '' }), window.figureOfficeSVG('working', other));
 });
+
+test('the Slack desk\'s phone scenes wear what the location gives', () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const window = {};
+  const ctx = vm.createContext({ window });
+  for (const f of ['characters.js', 'figure.js', 'figure-office.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8'), ctx, { filename: f });
+  const hat = '<rect class="hat"/>';
+  for (const [pose, extra] of [['working', {}], ['idle', { hangUp: true }]]) {
+    const svg = window.figureOfficeSVG(pose, 3, { phone: true, ...extra, wear: () => hat });
+    assert.ok(svg.includes(pose === 'working' ? 'on-call' : 'hung-up'), pose);
+    assert.ok(!/<g class="head">(?:(?!<\/g>).)*<\/g>/s.test(svg.replace(/<g class="head">(?:(?!<\/g>).)*<rect class="hat"\/><\/g>/gs, '')), `${pose}: every head wears it`);
+    assert.strictEqual(window.figureOfficeSVG(pose, 3, { phone: true, ...extra, wear: null }), window.figureOfficeSVG(pose, 3, { phone: true, ...extra }));
+  }
+});

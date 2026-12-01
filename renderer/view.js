@@ -41,9 +41,10 @@
   }
 
   // A boss's worker (and its QA reviewer) reports to the boss, not to the user: when it finishes it
-  // sits idle instead of waving. A permission prompt still needs the user,
+  // sits idle instead of waving. A finished Slack check is not news either. A permission prompt still needs the user,
   // since only the worker's terminal can answer it.
   function workerPose(pose) { return pose === 'done' ? 'idle' : pose; }
+  function helperPose(role, pose) { return role === 'qa' || role === 'slack' ? workerPose(pose) : pose; }
 
   // The top-bar notice for orchestrators reconcile() archived: [{ name, reason }].
   function archivedNotice(archived) {
@@ -71,8 +72,12 @@
     ops: { title: 'Ops', about: 'Watches CI and prod after a deploy and raises the alarm when something breaks.' },
     slack: { title: 'Slack', about: 'Keeps an eye on the Slack threads and channels you give it and tells you when someone is waiting for your answer.' },
   };
+  // Kept once someone sits down, so the QA, Ops and Slack agents stay told apart.
+  function seatSign(desk) {
+    return desk.orch && Object.hasOwn(SEATS, desk.role) ? SEATS[desk.role].title : null;
+  }
   function seatsFor(desks, o) {
-    const taken = new Set(desks.filter((d) => d.role in SEATS).map((d) => d.role));
+    const taken = new Set(desks.filter((d) => Object.hasOwn(SEATS, d.role)).map((d) => d.role));
     return Object.keys(SEATS).filter((role) => !taken.has(role)).map((role) => ({
       id: `seat:${o.slug}:${role}`, seat: true, kind: 'seat', role, pose: 'empty', character: null,
       title: SEATS[role].title, about: SEATS[role].about, orch: { slug: o.slug, color: o.color, name: o.name }, seq: 0,
@@ -123,6 +128,14 @@
     const state = waiting.some((m) => foundAt(m) > seen) ? 'new' : now - seen >= DAY_MS ? 'reminder' : 'quiet';
     return { state, count: waiting.length, newest: waiting[0] };
   }
+
+  // The Slack watcher's phone rings exactly while its reception ticket asks for the user.
+  function slackRings(o, now = Date.now()) {
+    const t = slackTicket(o, now);
+    return !!t && t.state !== 'quiet';
+  }
+  // Whether the phone on this desk rings now: not while the watcher is on a call checking.
+  function deskRings(desk) { return desk.role === 'slack' && !desk.seat && !!desk.ring && desk.pose !== 'working'; }
 
   // The orchestrator a checkout belongs to, by its branch: the orchestrator's
   // branch, `<branch>--<variant>` for another worktree in the same repo (git
@@ -179,7 +192,8 @@
   function ticketCard(o, desks, now = Date.now()) {
     const tasks = o.board?.tasks || [];
     const done = tasks.filter((t) => t.done).length, total = tasks.length;
-    const state = desks.some((d) => d.pose === 'working') ? 'working' : total && done === total ? 'done' : 'idle';
+    // The Slack watcher's checks run all day; they are not the team at work.
+    const state = desks.some((d) => d.pose === 'working' && d.role !== 'slack') ? 'working' : total && done === total ? 'done' : 'idle';
     const questions = o.board?.questions?.length || 0;
     const waiting = waitingCount(o, desks, now);
     let flag = null;
@@ -201,6 +215,6 @@
     return { slugs, seen: next };
   }
 
-  const api = { justFinished, ticketCard, waitingCount, slackOnlyWaiting, officeFloors, orchestratorFloors, needsAttention, workerPose, archivedNotice, orchestratorForBranch, orchestratorForRoom, fromWorker, helperRole, seatsFor, activeAlerts, newAlertKeys, recoveredAlerts, slackWaiting, slackTicket, SEATS };
+  const api = { justFinished, ticketCard, waitingCount, slackOnlyWaiting, officeFloors, orchestratorFloors, needsAttention, workerPose, helperPose, archivedNotice, orchestratorForBranch, orchestratorForRoom, fromWorker, helperRole, seatsFor, seatSign, activeAlerts, newAlertKeys, recoveredAlerts, slackWaiting, slackTicket, slackRings, deskRings, SEATS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else window.officeView = api;
 })();
