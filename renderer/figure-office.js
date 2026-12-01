@@ -251,8 +251,9 @@
   const own = (list, character) => list[((character % list.length) + list.length) % list.length];
 
   // ---- how full the agent's context window is (view.js deskContext) ----
-  // opts.ctx: { pile, from, full, battery, batteryFrom }. full (65% and up) puts up the note and makes the agent dizzy. pile and from are
+  // opts.ctx: { pile, from, full, battery, batteryFrom }. pile and from are
   // PILES names; from is the pile before a compaction, swept away once.
+  // full (65% and up) puts up the note and makes the agent dizzy.
   const paint = (g, rows, x, y, pal) => rows.forEach((row, j) => { for (let i = 0; i < row.length; i++) if (pal[row[i]]) g.set(x + i, y + j, pal[row[i]]); });
   // The new state shows once the change has played (office.css); reduced motion shows it straight away.
   function changing(current, frames) {
@@ -454,22 +455,35 @@
     return CODE_LINES.map((runs, i) => `<g class="code-line l${i + 1}">${runs.map(([dx, w, c]) => `<rect x="${CODE_X + dx}" y="21" width="${w}" height="1" fill="${c}"/>`).join('')}</g>`).join('');
   }
 
-  // Stars circling a dizzy working agent's head: three twinkles 120 degrees
-  // apart on a flat ellipse above the hair, eight steps a turn (office.css).
-  // Low enough to keep clear of the call bubble, high enough for buns and hats.
+  // Circling a dizzy working agent's head: two chicks and two stars taking
+  // turns on a flat ellipse above the hair, eight steps a turn (office.css).
+  // The chicks flap as they go and face the way they fly. Yellow and tiny, so
+  // they don't read as PiPi. On a call the orbit is narrower, clear of the
+  // call bubble.
+  const CHICK = { b: '#ffd23f', w: '#e8a317', e: INK, o: '#ff8c2e' };
+  const WINGS_UP = ['.w..', 'wbeo', '.bb.'];
+  const WINGS_DOWN = ['....', 'wbeo', 'wbb.'];
   const STAR = ['.y.', 'ywy', '.y.'];
   const STAR_PAL = { y: '#f2a81d', w: '#fff3c4' };
-  function dizzyStars(x, y) {
-    const cx = x + 6, cy = y - 10, rx = 5, ry = 2;
+  const mirror = (rows) => rows.map((r) => [...r].reverse().join(''));
+  function dizzyBirds(x, y, narrow) {
+    const cx = x + 5.5, cy = y - 11, rx = narrow ? 4 : 5, ry = 2;
     const steps = Array.from({ length: 8 }, (_, f) => {
       const g = new Grid();
-      for (let i = 0; i < 3; i++) {
-        const a = (f / 8 + i / 3) * 2 * Math.PI;
-        paint(g, STAR, Math.round(cx + rx * Math.cos(a)) - 1, Math.round(cy + ry * Math.sin(a)) - 1, STAR_PAL);
+      for (let i = 0; i < 4; i++) {
+        const a = (f / 8 + i / 4) * 2 * Math.PI;
+        let rows = STAR, pal = STAR_PAL;
+        if (i % 2 === 0) {
+          rows = (f + i / 2) % 2 ? WINGS_DOWN : WINGS_UP;
+          pal = CHICK;
+          if (Math.sin(a) >= 0) rows = mirror(rows); // the near side flies left
+        }
+        const w = rows[0].length, h = rows.length;
+        paint(g, rows, Math.round(cx + rx * Math.cos(a) - w / 2), Math.round(cy + ry * Math.sin(a) - h / 2), pal);
       }
       return `<g class="orbit o${f + 1}"${f ? ' visibility="hidden"' : ''}>${g.svg()}</g>`;
     });
-    return `<g class="dizzy-stars">${steps.join('')}</g>`;
+    return `<g class="dizzy-birds">${steps.join('')}</g>`;
   }
 
   function scene(pose, ch, name, opts) {
@@ -488,10 +502,10 @@
         + `<g class="person pose-${pose}">${standing(ch, 16, 15, 'raise', bubble(pose, 32, 2), dizzy)}</g>`
         + deskFront(pose, name, opts) + deskTop(pose, opts, 'none');
     }
-    if (opts.phone && pose === 'working') return onCall(ch, name, opts, dizzy) + (dizzy ? dizzyStars(16, 17) : '');
+    if (opts.phone && pose === 'working') return onCall(ch, name, opts, dizzy) + (dizzy ? dizzyBirds(16, 17, true) : '');
     if (opts.phone && opts.hangUp && (pose === 'idle' || pose === 'unknown')) return hangUp(ch, pose, name, opts);
     const working = pose === 'working', s = seated(pose, ch, dizzy && working);
-    return chair(boss) + s.person + deskFront(pose, name, opts) + deskTop(pose, opts, 'open') + s.hands + (working ? code() : '') + (dizzy && working ? dizzyStars(16, 17) : '');
+    return chair(boss) + s.person + deskFront(pose, name, opts) + deskTop(pose, opts, 'open') + s.hands + (working ? code() : '') + (dizzy && working ? dizzyBirds(16, 17, false) : '');
   }
 
   // A worker standing in the boss's room with a question bubble in the
