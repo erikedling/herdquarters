@@ -221,15 +221,21 @@ body.layout-office .bat-l0 { fill: var(--done); }
 body.layout-office .bat-l1 { fill: var(--warn); }
 body.layout-office .bat-l2 { fill: color-mix(in srgb, var(--warn), var(--blocked)); }
 body.layout-office .bat-l3 { fill: var(--blocked); }
-/* too much work (figure-office.js strain): sweat drips a pixel at a time and
-   fades, two drops out of step; puffs of steam rise off the head and thin out */
-body.layout-office .sweat .drop { animation: px-drip 1.2s steps(3) infinite; }
-body.layout-office .sweat.still .drop { animation: none; }
-body.layout-office .sweat .drop.d2 { animation-delay: -0.6s; }
-body.layout-office .sweat .puff { animation: px-puff 1.8s steps(6) infinite; }
-body.layout-office .sweat .puff.p2 { animation-delay: -0.9s; }
-@keyframes px-drip { 0% { transform: none; opacity: 1; } 100% { transform: translateY(3px); opacity: .25; } }
-@keyframes px-puff { 0% { transform: none; opacity: .95; } 100% { transform: translateY(-6px); opacity: 0; } }
+/* too much work (figure-office.js, 65% and up): the spiral eyes turn a
+   quarter at a time and the stars circle the head in eight steps */
+body.layout-office .dizzy-eyes .s1 { animation: px-quarter-1 0.8s steps(1) infinite; }
+body.layout-office .dizzy-eyes .s2 { animation: px-quarter-2 0.8s steps(1) infinite; }
+body.layout-office .dizzy-eyes .s3 { animation: px-quarter-3 0.8s steps(1) infinite; }
+body.layout-office .dizzy-eyes .s4 { animation: px-quarter-4 0.8s steps(1) infinite; }
+body.layout-office .dizzy-stars .orbit { animation: px-eighth 1.6s steps(1) infinite; }
+body.layout-office .dizzy-stars .o2 { animation-delay: -1.4s; }
+body.layout-office .dizzy-stars .o3 { animation-delay: -1.2s; }
+body.layout-office .dizzy-stars .o4 { animation-delay: -1s; }
+body.layout-office .dizzy-stars .o5 { animation-delay: -0.8s; }
+body.layout-office .dizzy-stars .o6 { animation-delay: -0.6s; }
+body.layout-office .dizzy-stars .o7 { animation-delay: -0.4s; }
+body.layout-office .dizzy-stars .o8 { animation-delay: -0.2s; }
+@keyframes px-eighth { 0% { visibility: visible; } 12.5%, 100% { visibility: hidden; } }
 body.layout-office .pile-sweep .swept { animation: px-sweep 1.4s steps(1) forwards; }
 @keyframes px-sweep { 0% { transform: none; } 15% { transform: translateX(2px); } 30% { transform: translateX(5px); } 45% { transform: translate(8px, 3px); } 60% { transform: translate(10px, 9px); } 75%, 100% { transform: translate(10px, 16px); } }
 
@@ -274,9 +280,8 @@ body.layout-office .pose-idle .steam { animation: px-steam 1.8s steps(1) infinit
   body.layout-office :is(.pick-up, .hung-up, .call-bubble, .ring) *, body.layout-office .on-call .talk { animation: none !important; }
   /* context: the new state straight away */
   body.layout-office :is(.pile-sweep, .ctx-change) { display: none; }
-  /* too much work: the drops hang still, no steam */
-  body.layout-office .sweat .drop { animation: none; }
-  body.layout-office .sweat .puff { display: none; }
+  /* too much work: still spiral eyes and stars, no turning or circling */
+  body.layout-office :is(.dizzy-eyes .spin, .dizzy-stars .orbit) { animation: none; }
   body.layout-office .ctx-after { animation: none; }
 }
 

@@ -95,10 +95,11 @@
   }
 
   // Eyes, blush, mouth and accessories. closed: content, eyes shut (idle).
-  function face(g, ch, x, y, closed) {
+  // dizzy: no eyes here, head() draws spinning ones over the accessories.
+  function face(g, ch, x, y, closed, dizzy) {
     const ex = ch.extras || [];
     if (closed) { g.p(x + 2, y + 6, 2, 1, INK); g.p(x + 8, y + 6, 2, 1, INK); }
-    else { g.p(x + 3, y + 5, 1, 2, INK); g.p(x + 8, y + 5, 1, 2, INK); }
+    else if (!dizzy) { g.p(x + 3, y + 5, 1, 2, INK); g.p(x + 8, y + 5, 1, 2, INK); }
     const glasses = ex.includes('glasses');
     g.set(x + (glasses ? 1 : 2), y + 7, BLUSH); g.set(x + (glasses ? 10 : 9), y + 7, BLUSH);
     g.p(x + 5, y + 7, 2, 1, MOUTH);
@@ -139,12 +140,25 @@
     g.p(x + 2, y + 19, 3, 1, INK); g.p(x + 7, y + 19, 3, 1, INK);
   }
 
-  function head(ch, x, y, closed) {
+  // Too much work (opts.ctx.full, 65% and up): spiral eyes. A 3x3 spiral
+  // is too small to draw, so each eye is a ring with a two-pixel gap that
+  // turns a quarter at a time (office.css), which reads as spinning.
+  const RING = [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2], [1, 2], [0, 2], [0, 1]];
+  function dizzyEyes(x, y) {
+    const turns = [0, 1, 2, 3].map((f) => {
+      const g = new Grid();
+      for (const ex of [x + 2, x + 7]) RING.forEach(([dx, dy], i) => { if (i !== 2 * f && i !== 2 * f + 1) g.set(ex + dx, y + 4 + dy, INK); });
+      return `<g class="spin s${f + 1}"${f ? ' visibility="hidden"' : ''}>${g.svg()}</g>`;
+    });
+    return `<g class="dizzy-eyes">${turns.join('')}</g>`;
+  }
+
+  function head(ch, x, y, closed, dizzy = false) {
     const g = new Grid();
     g.rr(x + 1, y, 10, 9, ch.skin);
     hairFront(g, ch, x, y);
-    face(g, ch, x, y, closed);
-    return `<g class="head">${g.svg()}</g>`;
+    face(g, ch, x, y, closed, dizzy);
+    return `<g class="head">${g.svg()}${dizzy ? dizzyEyes(x, y) : ''}</g>`;
   }
 
   const armColor = (ch) => shade(ch.top.color, 0.86);
@@ -166,7 +180,7 @@
   const frames = (grids) => grids.map((g, i) => `<g class="frame f${i + 1}"${i ? ' visibility="hidden"' : ''}>${g.svg()}</g>`).join('');
 
   // A standing person. hand: 'down' | 'raise' | 'wave'.
-  function standing(ch, x, y, hand, bubbleSVG = '') {
+  function standing(ch, x, y, hand, bubbleSVG = '', dizzy = false) {
     const b = new Grid(); hairBack(b, ch, x, y); legs(b, ch, x, y); torso(b, ch, x, y);
     const arm = armColor(ch), skin = ch.skin;
     const l = new Grid(); l.p(x + 1, y + 10, 1, 5, arm); l.set(x + 1, y + 15, skin);
@@ -184,7 +198,7 @@
     const armR = `<g class="arm arm-r ${hand === 'wave' ? 'wave' : hand === 'raise' ? 'raise' : ''}">${r.svg()}${moves}</g>`;
     // A raised arm passes in front of hair, hats and earrings; a lowered one tucks behind them.
     return `${bubbleSVG}${b.svg()}<g class="arm arm-l">${l.svg()}</g>`
-      + (hand === 'raise' || hand === 'wave' ? head(ch, x, y, false) + armR : armR + head(ch, x, y, false));
+      + (hand === 'raise' || hand === 'wave' ? head(ch, x, y, false, dizzy) + armR : armR + head(ch, x, y, false, dizzy));
   }
 
   // A little sign over someone's head: ? (needs you), ! (alert), ✓ (done),
@@ -237,7 +251,7 @@
   const own = (list, character) => list[((character % list.length) + list.length) % list.length];
 
   // ---- how full the agent's context window is (view.js deskContext) ----
-  // opts.ctx: { pile, from, full, battery, batteryFrom }. full (65% and up) puts up the note and makes the agent sweat. pile and from are
+  // opts.ctx: { pile, from, full, battery, batteryFrom }. full (65% and up) puts up the note and makes the agent dizzy. pile and from are
   // PILES names; from is the pile before a compaction, swept away once.
   const paint = (g, rows, x, y, pal) => rows.forEach((row, j) => { for (let i = 0; i < row.length; i++) if (pal[row[i]]) g.set(x + i, y + j, pal[row[i]]); });
   // The new state shows once the change has played (office.css); reduced motion shows it straight away.
@@ -372,20 +386,20 @@
     const g = new Grid(); g.p(x + 10, y + 10, 1, 3, armColor(ch)); g.p(x + 9, y + 13, 2, 2, ch.skin);
     return g.svg();
   }
-  function uprightBody(ch, x, y) {
+  function uprightBody(ch, x, y, dizzy = false) {
     const b = new Grid(); hairBack(b, ch, x, y); torso(b, ch, x, y);
-    return b.svg() + head(ch, x, y, false);
+    return b.svg() + head(ch, x, y, false, dizzy);
   }
 
   // On a call: the pick-up plays once (f1 reach, f2 lift), then the handset
   // stays at the ear, the mouth moves and the bubble's dots fill in.
-  function onCall(ch, name, opts) {
+  function onCall(ch, name, opts, dizzy = false) {
     const x = 16, y = 17;
     const mouth = new Grid(); mouth.p(x + 5, y + 7, 2, 2, '#7a2f3f');
     const bubble = new Grid(); bubble.box(29, 11, 9, 5, WHITE, '#9aa3bd'); bubble.set(31, 13, '#5a5d6e');
     const dot = (i) => `<g class="dot d${i}"><rect x="${29 + i * 2}" y="13" width="1" height="1" fill="#5a5d6e"/></g>`;
     return chair(false)
-      + `<g class="person pose-call on-call">${uprightBody(ch, x, y)}<g class="talk" visibility="hidden">${mouth.svg()}</g></g>`
+      + `<g class="person pose-call on-call">${uprightBody(ch, x, y, dizzy)}<g class="talk" visibility="hidden">${mouth.svg()}</g></g>`
       + deskFront('working', name, opts) + deskTop('working', { ...opts, offHook: true }, 'open') + restingHand(ch, x, y)
       + `<g class="pick-up"><g class="frame f1" visibility="hidden">${phoneArm(ch, 'reach')}</g><g class="frame f2" visibility="hidden">${phoneArm(ch, 'lift')}</g>`
       + `<g class="frame at-ear">${phoneArm(ch, 'ear')}<g class="call-bubble">${bubble.svg()}${dot(2)}${dot(3)}</g></g></g>`;
@@ -408,11 +422,11 @@
   // Someone sitting behind the desk, x = 16. Working types (the hands go up
   // and down), unknown rests its hands, idle leans back with its hands behind
   // its head and its eyes shut.
-  function seated(pose, ch) {
+  function seated(pose, ch, dizzy = false) {
     const x = 16, idle = pose === 'idle', y = idle ? 18 : 17;
     const b = new Grid(); hairBack(b, ch, x, y); torso(b, ch, x, y);
     const arm = armColor(ch);
-    const person = `<g class="person pose-${pose}">${b.svg()}${head(ch, x, y, idle)}`;
+    const person = `<g class="person pose-${pose}">${b.svg()}${head(ch, x, y, idle, dizzy && !idle)}`;
     if (idle) {
       const l = new Grid(); l.p(x, y + 3, 1, 8, arm); l.p(x - 1, y + 2, 2, 2, arm);
       const r = new Grid(); r.p(x + 11, y + 3, 1, 8, arm); r.p(x + 11, y + 2, 2, 2, arm);
@@ -440,28 +454,26 @@
     return CODE_LINES.map((runs, i) => `<g class="code-line l${i + 1}">${runs.map(([dx, w, c]) => `<rect x="${CODE_X + dx}" y="21" width="${w}" height="1" fill="${c}"/>`).join('')}</g>`).join('');
   }
 
-  // Too much work (opts.ctx.full): sweat flies off the head and
-  // steam puffs off the top of it while the agent works (office.css); someone
-  // standing to ask for help has one still drop. Drops go left of the head:
-  // right of it there is only room for the code. On a call the handset is on
-  // the left, so the drop goes right. All keep clear of the swaying head, the
-  // widest hair, the role sign over the chair and the call bubble.
-  const SWEAT = { b: '#5db8ff', w: '#d8f0ff' };
-  const DROP = ['.b', 'bw', 'bb'];
-  const PUFF = { p: '#d5dce8', e: '#8f97b8' };
-  const PUFFS = [['.pp.', 'pppe', '.ee.'], ['.p.', 'ppe', '.e.']];
-  const drop = (x, y, cls) => `<g class="${cls}">${sprite(DROP, x, y, SWEAT).svg()}</g>`;
-  function strain(pose, opts) {
-    if (!opts.ctx?.full) return '';
-    if (pose === 'blocked' || pose === 'alert') return `<g class="sweat still">${drop(12, 19, 'drop')}</g>`;
-    if (pose !== 'working') return '';
-    const drops = opts.phone ? drop(30, 17, 'drop d1') : drop(11, 19, 'drop d1') + drop(8, 22, 'drop d2');
-    const puffs = `<g class="puff p1">${sprite(PUFFS[0], 16, 9, PUFF).svg()}</g><g class="puff p2">${sprite(PUFFS[1], 25, 10, PUFF).svg()}</g>`;
-    return `<g class="sweat">${drops}${puffs}</g>`;
+  // Stars circling a dizzy working agent's head: three twinkles 120 degrees
+  // apart on a flat ellipse above the hair, eight steps a turn (office.css).
+  // Low enough to keep clear of the call bubble, high enough for buns and hats.
+  const STAR = ['.y.', 'ywy', '.y.'];
+  const STAR_PAL = { y: '#f2a81d', w: '#fff3c4' };
+  function dizzyStars(x, y) {
+    const cx = x + 6, cy = y - 10, rx = 5, ry = 2;
+    const steps = Array.from({ length: 8 }, (_, f) => {
+      const g = new Grid();
+      for (let i = 0; i < 3; i++) {
+        const a = (f / 8 + i / 3) * 2 * Math.PI;
+        paint(g, STAR, Math.round(cx + rx * Math.cos(a)) - 1, Math.round(cy + ry * Math.sin(a)) - 1, STAR_PAL);
+      }
+      return `<g class="orbit o${f + 1}"${f ? ' visibility="hidden"' : ''}>${g.svg()}</g>`;
+    });
+    return `<g class="dizzy-stars">${steps.join('')}</g>`;
   }
 
   function scene(pose, ch, name, opts) {
-    const boss = !!opts.boss;
+    const boss = !!opts.boss, dizzy = !!opts.ctx?.full;
     if (!ch || pose === 'empty' || pose === 'away') {
       return chair(boss) + deskFront(pose, name, opts) + deskTop(pose, opts, 'open');
     }
@@ -473,13 +485,13 @@
     if (pose === 'blocked' || pose === 'alert') {
       // on their feet behind the desk, hand up; the chair pushed back
       return chair(boss, 3)
-        + `<g class="person pose-${pose}">${standing(ch, 16, 15, 'raise', bubble(pose, 32, 2))}${strain(pose, opts)}</g>`
+        + `<g class="person pose-${pose}">${standing(ch, 16, 15, 'raise', bubble(pose, 32, 2), dizzy)}</g>`
         + deskFront(pose, name, opts) + deskTop(pose, opts, 'none');
     }
-    if (opts.phone && pose === 'working') return onCall(ch, name, opts) + strain(pose, opts);
+    if (opts.phone && pose === 'working') return onCall(ch, name, opts, dizzy) + (dizzy ? dizzyStars(16, 17) : '');
     if (opts.phone && opts.hangUp && (pose === 'idle' || pose === 'unknown')) return hangUp(ch, pose, name, opts);
-    const s = seated(pose, ch);
-    return chair(boss) + s.person + deskFront(pose, name, opts) + deskTop(pose, opts, 'open') + s.hands + (pose === 'working' ? code() : '') + strain(pose, opts);
+    const working = pose === 'working', s = seated(pose, ch, dizzy && working);
+    return chair(boss) + s.person + deskFront(pose, name, opts) + deskTop(pose, opts, 'open') + s.hands + (working ? code() : '') + (dizzy && working ? dizzyStars(16, 17) : '');
   }
 
   // A worker standing in the boss's room with a question bubble in the
