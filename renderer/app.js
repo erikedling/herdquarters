@@ -877,7 +877,7 @@ function createWorktree(floor) {
     title: `New worktree on ${escapeHtml(floor.name)}`,
     body: `
       <label>Branch<input id="wt-branch" type="text" placeholder="mia/my-change" autofocus></label>
-      <label>Base <span class="hint">(optional, defaults to the current HEAD)</span><input id="wt-base" type="text" placeholder="main"></label>
+      <label>Base <span class="hint">(optional, defaults to origin's default branch, fetched fresh)</span><input id="wt-base" type="text" placeholder="origin/main"></label>
       <p class="hint">Herdr creates the checkout under ~/.herdr/worktrees and opens it as a new room.</p>`,
     okLabel: 'Create',
     onOk: async () => {
@@ -886,6 +886,7 @@ function createWorktree(floor) {
       if (!branch) throw new Error('Branch name is required.');
       const r = await window.office.worktree.create({ workspace_id: floor.sourceWorkspaceId, branch, base: base || null });
       if (!r.ok) throw new Error(r.error);
+      if (r.notice) showNotice(r.notice);
     },
   });
 }
