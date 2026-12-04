@@ -262,6 +262,21 @@ function setFrontmatter(raw, key, value) {
   return `---\n${lines.join('\n')}\n---\n${raw.slice(fm[0].length)}`;
 }
 
+// Step 1 of the boss brief's "Opening a worker", around the base commands
+// (OrchestratorStore#baseCommands): what the worktree starts from, and what to
+// do when the commands stop before `worktree create`. One string per line.
+const DEFAULT_BASE_DESC = "origin's default branch (`origin/HEAD`), fetched fresh";
+const DEFAULT_BASE_FALLBACK = [
+  'If it stops before `worktree create` (offline, no remote, no default',
+  'branch on origin), run the create without `--base` and tell the user that',
+  "worktree starts from the repo's current HEAD.",
+];
+const explicitBaseFallback = (base) => [
+  `If \`${base}\` does not resolve in a repo, ask the user before creating`,
+  'that worktree. If the fetch failed (the create still runs), tell the user',
+  'the base may be behind origin.',
+];
+
 class OrchestratorStore {
   // client: HerdrClient (null in fixture mode). onChange(): called when a
   // board or orchestrator.json changes so the renderer can be refreshed.
@@ -730,10 +745,8 @@ ${text}
     const lines = this.baseCommands(json);
     const template = this.briefTemplate
       .replace(/^([ \t]*)\{\{base_commands\}\}/gm, (_m, indent) => lines.map((l) => indent + l).join('\n'))
-      .replace(/\{\{base_desc\}\}/g, () => (json.base ? `\`${json.base}\`, after a fetch of origin` : "origin's default branch (`origin/HEAD`), fetched fresh"))
-      .replace(/^([ \t]*)\{\{base_fallback\}\}/gm, (_m, indent) => (json.base
-        ? [`If \`${json.base}\` does not resolve in a repo, ask the user before creating`, 'that worktree.']
-        : ['If it stops before `worktree create` (offline, no remote, no default', 'branch on origin), run the create without `--base` and tell the user that', "worktree starts from the repo's current HEAD."]).map((l) => indent + l).join('\n'));
+      .replace(/\{\{base_desc\}\}/g, () => (json.base ? `\`${json.base}\`, after a fetch of origin` : DEFAULT_BASE_DESC))
+      .replace(/^([ \t]*)\{\{base_fallback\}\}/gm, (_m, indent) => (json.base ? explicitBaseFallback(json.base) : DEFAULT_BASE_FALLBACK).map((l) => indent + l).join('\n'));
     return this.fill(template, json)
       .replace(/\{\{user_instructions\}\}/g, this.userInstructionsSection(json))
       .replace(/\{\{base_line\}\}/g, () => (json.base

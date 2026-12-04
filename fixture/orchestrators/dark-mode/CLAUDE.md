@@ -42,8 +42,12 @@ Decide from the task which repos are involved. For each one, once:
      base=$(git -C "$r" rev-parse --verify --quiet 'origin/HEAD^{commit}' ||
        { git -C "$r" remote set-head origin --auto >/dev/null && git -C "$r" rev-parse --verify --quiet 'origin/HEAD^{commit}'; }) &&
      herdr worktree create --cwd "$r" --branch mia/dark-mode --base "$base" --no-focus
-   # if it says the branch or worktree already exists:
-   herdr worktree open --cwd /Users/dev/code/<repo> --branch mia/dark-mode --no-focus
+   ```
+
+   If it says the branch or worktree already exists, open it instead:
+
+   ```bash
+   herdr worktree open --cwd "/Users/dev/code/<repo>" --branch mia/dark-mode --no-focus
    ```
 
    The result names the new workspace (`result.workspace.workspace_id`).

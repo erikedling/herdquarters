@@ -12,7 +12,7 @@ const { productName: APP_NAME } = require('./package.json');
 const { openInEditor } = require('./editor');
 const { findPullRequest } = require('./pr');
 const { createWorktreeLister } = require('./worktrees');
-const { resolveBase } = require('./worktree-base');
+const { baseForWorkspace } = require('./worktree-base');
 const { coalesce } = require('./coalesce');
 const { isRealDataFolder } = require('./data-folder');
 const { createFolderPicker } = require('./folder-picker');
@@ -528,11 +528,7 @@ ipcMain.handle('worktree-open', (_e, { workspace_id, path }) =>
 ipcMain.handle('worktree-create', async (_e, { workspace_id, branch, base }) => {
   let notice = null;
   const r = await wt(async () => {
-    if (!process.env.OFFICE_FIXTURE) {
-      const list = await client.request('worktree.list', { workspace_id });
-      const repo = list?.source?.repo_root || list?.source?.source_checkout_path;
-      if (repo) ({ base, notice } = await resolveBase(repo, String(base || '').trim()));
-    }
+    if (!process.env.OFFICE_FIXTURE) ({ base, notice } = await baseForWorkspace(client, workspace_id, base));
     return client.request('worktree.create', { workspace_id, branch, base: base || null, focus: true });
   });
   return { ...r, notice };
