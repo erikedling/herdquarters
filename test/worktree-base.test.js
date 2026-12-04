@@ -76,6 +76,7 @@ test('the dialog: a herdr that is busy or names no repo still creates, from HEAD
     assert.deepStrictEqual(await baseForWorkspace(client, 'w1'), { base: null, notice: 'Could not find the repo to fetch, so the worktree starts from the current HEAD.' });
   }
   assert.deepStrictEqual(await baseForWorkspace(busy, 'w1', ' release '), { base: 'release', notice: 'Could not find the repo to fetch, so release may be behind.' });
+  assert.deepStrictEqual(await baseForWorkspace(busy, 'w1', 'origin/release'), { base: 'origin/release', notice: 'Could not find the repo to fetch, so origin/release may be behind. The branch will track origin/release: push it with git push -u origin HEAD.' });
   const r = behind();
   const herdr = { request: async (method, params) => (method === 'worktree.list' && params.workspace_id === 'w1' ? { source: { repo_root: r.checkout } } : null) };
   assert.deepStrictEqual(await baseForWorkspace(herdr, 'w1'), { base: r.fresh, notice: null });

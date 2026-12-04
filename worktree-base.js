@@ -59,7 +59,10 @@ async function baseForWorkspace(client, workspace_id, base = '', opts = {}) {
   const list = await client.request('worktree.list', { workspace_id }).catch(() => null);
   const repo = list?.source?.repo_root || list?.source?.source_checkout_path;
   if (repo) return resolveBase(repo, typed, opts);
-  return { base: typed || null, notice: `Could not find the repo to fetch, so ${typed ? `${typed} may be behind` : 'the worktree starts from the current HEAD'}.` };
+  if (!typed) return { base: null, notice: 'Could not find the repo to fetch, so the worktree starts from the current HEAD.' };
+  // Unresolved, a remote ref goes to herdr as is, and git makes it the new branch's upstream.
+  const tracks = typed.startsWith('origin/') ? ` The branch will track ${typed}: push it with git push -u origin HEAD.` : '';
+  return { base: typed, notice: `Could not find the repo to fetch, so ${typed} may be behind.${tracks}` };
 }
 
 module.exports = { resolveBase, baseForWorkspace, runGit, gitEnv, FETCH_TIMEOUT_MS };

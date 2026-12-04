@@ -105,10 +105,11 @@ room holds which variant and its branch, so they can check each one out.
 When your ticket is a parent with sub-tickets and the user asks you to
 implement one, its worktree may need the sub-ticket's own branch (the
 `implementing-tickets` skill picks one from the ticket). That is fine: create
-the worktree with the step 1 block, using that branch, and start its worker under the repo's table name
-(with `-2`, `-3` if that name is taken). The office sees your worker there and
-keeps the room in your tab from then on. Never start a worker under another
-name, or the room ends up on the Office tab.
+the worktree with the step 1 block, using that branch, and start its worker
+under the repo's table name (with `-2`, `-3` if that name is taken). The
+office sees your worker there and keeps the room in your tab from then on.
+Never start a worker under another name, or the room ends up on the Office
+tab.
 
 ## Your task
 
