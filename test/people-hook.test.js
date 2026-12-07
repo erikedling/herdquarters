@@ -115,15 +115,43 @@ test('someone back after the boss heard they left is reported, never "nothing ch
   assert.match(context, /Mikael is back at `hq-nametest`\./);
 
   // Back within the minute: the "left" line is withdrawn, and a session that saw it hears so.
+  // Times near now: the hook only calls lines under six days old a short gap.
+  const t = Date.now() - 10 * 60_000;
   const q = office();
-  q.s.setPeople({ hq: [boss, mikael] }, T0);
-  q.s.setPeople({ hq: [boss] }, T0 + 60_000);
+  q.s.setPeople({ hq: [boss, mikael] }, t);
+  q.s.setPeople({ hq: [boss] }, t + 60_000);
   assert.match(run(q, prompt(q.boss)).context, /left\./);
-  q.s.setPeople({ hq: [boss, mikael] }, T0 + 90_000);
-  q.s.setPeople({ hq: [boss, mikael, { name: 'Erik', agent: 'hq-api', role: 'worker', repo: 'api' }] }, T0 + 120_000);
-  q.s.setPeople({ hq: [boss, mikael] }, T0 + 200_000);
+  q.s.setPeople({ hq: [boss, mikael] }, t + 90_000);
+  q.s.setPeople({ hq: [boss, mikael, { name: 'Erik', agent: 'hq-api', role: 'worker', repo: 'api' }] }, t + 120_000);
+  q.s.setPeople({ hq: [boss, mikael] }, t + 200_000);
   const lines = run(q, prompt(q.boss)).context.split('\n').filter((l) => l.startsWith('- '));
   assert.strictEqual(lines[0], '- Mikael is at `hq-nametest` again; the earlier "left" line for Mikael was a short gap.', 'newest news first');
+});
+
+test('a short gap is reported even when older lines for that agent are still listed', () => {
+  // Tove took over, then had a short gap.
+  const t = Date.now() - 30 * 60_000;
+  const o = office();
+  o.s.setPeople({ hq: [boss, mikael] }, t);
+  o.s.setPeople({ hq: [boss, tove] }, t + 5 * 60_000);
+  assert.match(run(o, prompt(o.boss)).context, /Tove took over/);
+  o.s.setPeople({ hq: [boss] }, t + 10 * 60_000);
+  assert.match(run(o, prompt(o.boss)).context, /Tove \(`hq-nametest`, worker\) left\./);
+  o.s.setPeople({ hq: [boss, tove] }, t + 10 * 60_000 + 30_000);
+  assert.match(run(o, prompt(o.boss)).context, /^- Tove is at `hq-nametest` again;/m);
+
+  // A week-old "back" line is still listed, then a short gap.
+  const DAY = 24 * 60 * 60_000;
+  const old = Date.now() - 7 * DAY + 60_000;
+  const p = office();
+  p.s.setPeople({ hq: [boss, mikael] }, old - 60_000);
+  p.s.setPeople({ hq: [boss] }, old);
+  p.s.setPeople({ hq: [boss, mikael] }, old + 2 * 60_000);
+  assert.match(run(p, prompt(p.boss)).context, /Mikael is back/);
+  p.s.setPeople({ hq: [boss] }, Date.now() - 60_000);
+  assert.match(run(p, prompt(p.boss)).context, /Mikael \(`hq-nametest`, worker\) left\./);
+  p.s.setPeople({ hq: [boss, mikael] }, Date.now() - 30_000);
+  assert.match(run(p, prompt(p.boss)).context, /^- Mikael is at `hq-nametest` again;/m);
 });
 
 test('a "left" line that aged out is not called a short gap', () => {

@@ -65,7 +65,7 @@ function note(file, changes, table, sinceLastSeen) {
 
 // A "left" line this session saw that the office withdrew because the person
 // came back within the minute. A line that aged out or fell off the cap is not
-// one: its agent still has a newer line, or the line is days old.
+// one: its agent has a newer line, or the line is days old.
 const FLAP_LINE_MAX_AGE_MS = 6 * 24 * 60 * 60 * 1000;
 function backAgain(seen, changes, table, now) {
   const out = [];
@@ -76,7 +76,7 @@ function backAgain(seen, changes, table, now) {
     const [, y, mo, d, h, mi, name, agent] = m;
     // Read as UTC: the zone is only an abbreviation, and hours do not matter against days.
     if (now - Date.UTC(+y, +mo - 1, +d, +h, +mi) > FLAP_LINE_MAX_AGE_MS) continue;
-    if (changes.some((c) => c.includes(`\`${agent}\``))) continue;
+    if (changes.some((c) => c.includes(`\`${agent}\``) && c.slice(2, 18) > line.slice(2, 18))) continue;
     if (!table.some((row) => row.startsWith(`| ${name} | \`${agent}\` |`))) continue;
     out.push(`- ${name} is at \`${agent}\` again; the earlier "left" line for ${name} was a short gap.`);
   }
