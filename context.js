@@ -2,6 +2,7 @@
 // `--settings <settingsFile>`, whose status line (context-tap.js) writes one
 // file per herdr pane into the context folder and whose PostCompact hook
 // stamps when the agent compacted. The office reads them into the snapshot.
+// The same settings carry people-hook.js, which tells a boss when PEOPLE.md changed.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -9,9 +10,12 @@ const { paneFile } = require('./context-tap');
 const { shellQuote } = require('./orchestrators');
 
 const TAP = path.join(__dirname, 'context-tap.js');
+const PEOPLE_HOOK = path.join(__dirname, 'people-hook.js');
 
 const contextDir = (userData) => path.join(userData, 'context');
 const settingsFile = (userData) => path.join(userData, 'claude-context-settings.json');
+const peopleSeenDir = (userData) => path.join(userData, 'people-seen');
+const orchestratorsDir = (userData) => path.join(userData, 'orchestrators');
 
 // A real node starts in a tenth of the time Electron does; Electron as node is the fallback.
 function findNode(env = process.env) {
@@ -23,9 +27,16 @@ function findNode(env = process.env) {
   return null;
 }
 
+function nodeRunner({ node, electron }) {
+  return node ? shellQuote(node) : `ELECTRON_RUN_AS_NODE=1 ${shellQuote(electron)}`;
+}
+
 function tapCommand({ node, electron, mode, dir }) {
-  const runner = node ? shellQuote(node) : `ELECTRON_RUN_AS_NODE=1 ${shellQuote(electron)}`;
-  return `${runner} ${shellQuote(TAP)} ${mode} ${shellQuote(dir)}`;
+  return `${nodeRunner({ node, electron })} ${shellQuote(TAP)} ${mode} ${shellQuote(dir)}`;
+}
+
+function peopleHookCommand({ node, electron, seenDir, orchDir }) {
+  return `${nodeRunner({ node, electron })} ${shellQuote(PEOPLE_HOOK)} ${shellQuote(seenDir)} ${shellQuote(orchDir)}`;
 }
 
 // Only the user settings' options (padding and the like): a project's statusLine options are not carried over.
@@ -37,10 +48,15 @@ function userStatusLineOptions(env = process.env) {
   } catch { return {}; }
 }
 
-function tapSettings({ dir, node, electron, env = process.env }) {
+// The people hook runs before every prompt, so it gets a short timeout; Claude Code goes on without it.
+function tapSettings({ dir, seenDir, orchDir, node, electron, env = process.env }) {
+  const people = seenDir && orchDir ? [{ hooks: [{ type: 'command', command: peopleHookCommand({ node, electron, seenDir, orchDir }), timeout: 5 }] }] : null;
   return {
     statusLine: { ...userStatusLineOptions(env), type: 'command', command: tapCommand({ node, electron, mode: 'status', dir }) },
-    hooks: { PostCompact: [{ hooks: [{ type: 'command', command: tapCommand({ node, electron, mode: 'compact', dir }) }] }] },
+    hooks: {
+      PostCompact: [{ hooks: [{ type: 'command', command: tapCommand({ node, electron, mode: 'compact', dir }) }] }],
+      ...(people ? { UserPromptSubmit: people, SessionStart: people } : {}),
+    },
   };
 }
 
@@ -49,7 +65,7 @@ function writeTapSettings({ userData, electron = process.execPath, env = process
   const dir = contextDir(userData);
   fs.mkdirSync(dir, { recursive: true });
   const file = settingsFile(userData);
-  const text = JSON.stringify(tapSettings({ dir, node: findNode(env), electron, env }), null, 2) + '\n';
+  const text = JSON.stringify(tapSettings({ dir, seenDir: peopleSeenDir(userData), orchDir: orchestratorsDir(userData), node: findNode(env), electron, env }), null, 2) + '\n';
   let old = null;
   try { old = fs.readFileSync(file, 'utf8'); } catch { /* new */ }
   if (old !== text) { fs.writeFileSync(`${file}.tmp`, text); fs.renameSync(`${file}.tmp`, file); }
@@ -135,4 +151,4 @@ function pruneContexts(dir, names, snapshot, askedAt) {
   });
 }
 
-module.exports = { TAP, contextDir, settingsFile, findNode, tapCommand, tapSettings, writeTapSettings, contextFiles, readContexts, trackAgents, contextFor, attachContext, contextPayload, pruneContexts };
+module.exports = { TAP, PEOPLE_HOOK, contextDir, settingsFile, peopleSeenDir, orchestratorsDir, findNode, tapCommand, peopleHookCommand, tapSettings, writeTapSettings, contextFiles, readContexts, trackAgents, contextFor, attachContext, contextPayload, pruneContexts };

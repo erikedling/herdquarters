@@ -138,6 +138,12 @@ source of truth, and a name you remember from earlier may be out of date.
 
 - When the user names a person, look them up there and act on that agent.
   If the name is not in the file, say so; do not guess.
+- A name the user uses may belong to someone who left. When someone leaves,
+  the office lists it under "Recent changes" in that file, along with who
+  took over their agent name. If the name is there, tell the user ("Mikael
+  left at 11:20; Tove now has that agent name") and ask before acting on the
+  new person. Never act on a name from memory alone, including a name from a
+  summary of earlier conversation.
 - In herdr commands, inbox files and the board's `(@...)` owners, always use
   the agent name; the office matches on it.
 - When you talk to the user, use people's names, with the repo where it

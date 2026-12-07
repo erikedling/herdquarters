@@ -173,6 +173,11 @@ test('the settings point the status line and PostCompact hook at the tap, quoted
   assert.deepStrictEqual(argv(settings.statusLine.command), ['/Apps/Herd quarters.app/Electron', ctx.TAP, 'status', ctx.contextDir(userData)]);
   const hook = settings.hooks.PostCompact[0].hooks[0];
   assert.deepStrictEqual(argv(hook.command), ['/Apps/Herd quarters.app/Electron', ctx.TAP, 'compact', ctx.contextDir(userData)]);
+  for (const event of ['UserPromptSubmit', 'SessionStart']) {
+    const people = settings.hooks[event][0].hooks[0];
+    assert.deepStrictEqual(argv(people.command), ['/Apps/Herd quarters.app/Electron', ctx.PEOPLE_HOOK, ctx.peopleSeenDir(userData), ctx.orchestratorsDir(userData)], event);
+    assert.ok(people.timeout > 0 && people.timeout <= 10, `${event} cannot hold up a prompt for long`);
+  }
   assert.ok(fs.statSync(ctx.contextDir(userData)).isDirectory());
 
   const bin = tmp();
