@@ -1,6 +1,7 @@
 // PEOPLE.md's "Recent changes": who left a desk and who took over an agent
-// name, so a boss that remembers "Mikael" can find out he is gone. The office
-// diffs each new roster against the last one, keyed by herdr agent name. The
+// name, so a boss that remembers "Mikael" can find out that person left. The
+// office diffs each new roster against the last one, keyed by herdr agent name
+// (not the boss's own row: "X took over the boss" would read as someone else). The
 // last roster and the changes live in people-history.json next to PEOPLE.md,
 // so they survive an app restart. Pure functions, no Electron.
 const HISTORY_FILE = 'people-history.json';
@@ -8,8 +9,9 @@ const KEEP_CHANGES = 20;
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 // A leave and a different person on the same agent name this close together make one line.
 const SAME_MINUTE_MS = 60 * 1000;
-// The same person back on the same agent name this soon was a snapshot gap, not a departure.
-const FLAP_MS = 10 * 60 * 1000;
+// The same person back this soon was a snapshot gap: the "left" line goes. Later
+// the boss may already have been told, so a "back" line says so instead.
+const FLAP_MS = 60 * 1000;
 
 const cell = (v) => String(v || '').replace(/[|`\r\n]/g, ' ').trim(); // values come from the renderer
 const capName = (n) => cell(n).charAt(0).toUpperCase() + cell(n).slice(1).toLowerCase();
@@ -34,7 +36,7 @@ function parseRoster(text) {
 
 // changes: newest first, [{ at, type: 'left' | 'took-over' | 'back', agent, name, from?, role }].
 function diffPeople(prev, next, changes = [], now = Date.now()) {
-  const byAgent = (list) => new Map(list.filter((p) => p.agent).map((p) => [p.agent, p]));
+  const byAgent = (list) => new Map(list.filter((p) => p.agent && p.role !== 'boss').map((p) => [p.agent, p]));
   const before = byAgent(prev || []);
   const after = byAgent(next || []);
   const out = (changes || []).filter((c) => c && Number.isFinite(c.at) && c.agent);

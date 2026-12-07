@@ -23,8 +23,11 @@ function office() {
   return { root, orch, seen: path.join(root, 'people-seen'), boss: path.join(orch, 'hq'), s };
 }
 
-function run(o, input) {
-  const r = spawnSync(process.execPath, [HOOK, o.seen, o.orch], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', timeout: 10_000 });
+// Without the CLAUDE_PROJECT_DIR of the session running these tests.
+function run(o, input, extraEnv = {}) {
+  const env = { ...process.env, ...extraEnv };
+  if (!('CLAUDE_PROJECT_DIR' in extraEnv)) delete env.CLAUDE_PROJECT_DIR;
+  const r = spawnSync(process.execPath, [HOOK, o.seen, o.orch], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', timeout: 10_000, env });
   return { status: r.status, out: r.stdout, context: r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : null, event: r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.hookEventName : null };
 }
 const prompt = (cwd, session = 's1') => ({ session_id: session, cwd, hook_event_name: 'UserPromptSubmit', prompt: 'ask Mikael' });
@@ -57,6 +60,8 @@ test('silent when nothing changed; the note when someone left and who took over'
   assert.match(r.context, /Tove took over `hq-nametest` from Mikael\./);
   assert.match(r.context, /Mikael \(`hq-nametest`, worker\) left\./);
   assert.match(r.context, /\| Tove \| `hq-nametest` \| worker \| web \|/);
+  assert.match(r.context, /People rule in your brief/);
+  assert.doesNotMatch(r.context, /\bask before\b|\bcheck it\b/i, 'facts, not orders');
 
   assert.strictEqual(run(o, prompt(o.boss)).out, '', 'said once');
   assert.match(run(o, prompt(o.boss, 's2')).context, /Tove took over/, 'another session has not seen it');
@@ -73,15 +78,69 @@ test('a later change shows only what is new', () => {
   assert.deepStrictEqual(lines, ['- 2026-12-07 11:50 CET: Tove took over `hq-nametest` from Mikael.']);
 });
 
-test('after a compaction or resume it repeats the recent changes; a fresh session hears nothing', () => {
+const start = (cwd, source, session = 'n') => ({ session_id: session, cwd, hook_event_name: 'SessionStart', source });
+
+test('a compaction or fork hears all recent changes; a fresh session hears nothing', () => {
   const o = office();
   o.s.setPeople({ hq: [boss, mikael] }, T0);
   o.s.setPeople({ hq: [boss, tove] }, T0 + 60_000);
-  assert.strictEqual(run(o, { session_id: 'n', cwd: o.boss, hook_event_name: 'SessionStart', source: 'startup' }).out, '');
+  assert.strictEqual(run(o, start(o.boss, 'startup')).out, '');
   assert.strictEqual(run(o, prompt(o.boss, 'n')).out, '', 'the startup marked it seen');
-  const r = run(o, { session_id: 'n', cwd: o.boss, hook_event_name: 'SessionStart', source: 'compact' });
-  assert.strictEqual(r.event, 'SessionStart');
-  assert.match(r.context, /Tove took over/);
+  for (const source of ['compact', 'fork']) {
+    const r = run(o, start(o.boss, source));
+    assert.strictEqual(r.event, 'SessionStart');
+    assert.match(r.context, /Tove took over/, source);
+  }
+});
+
+test('a resume goes by what the session already heard', () => {
+  const o = office();
+  o.s.setPeople({ hq: [boss, mikael] }, T0);
+  o.s.setPeople({ hq: [boss] }, T0 + 60_000);
+  assert.match(run(o, prompt(o.boss, 'r')).context, /Mikael/);
+  assert.strictEqual(run(o, start(o.boss, 'resume', 'r')).out, '', 'its transcript already holds the note');
+  o.s.setPeople({ hq: [boss, tove] }, T0 + 30 * 60_000);
+  const lines = run(o, start(o.boss, 'resume', 'r')).context.split('\n').filter((l) => l.startsWith('- '));
+  assert.deepStrictEqual(lines, ['- 2026-12-07 11:50 CET: Tove took over `hq-nametest` from Mikael.']);
+  assert.match(run(o, start(o.boss, 'resume', 'unknown')).context, /Mikael \(`hq-nametest`, worker\) left\./, 'no marker: all of it');
+});
+
+test('someone back after the boss heard they left is reported, never "nothing changed"', () => {
+  const o = office();
+  o.s.setPeople({ hq: [boss, mikael] }, T0);
+  o.s.setPeople({ hq: [boss] }, T0 + 60_000);
+  assert.match(run(o, prompt(o.boss)).context, /Mikael .* left\./);
+  o.s.setPeople({ hq: [boss, mikael] }, T0 + 160_000);
+  const { context } = run(o, prompt(o.boss));
+  assert.match(context, /Mikael is back at `hq-nametest`\./);
+
+  // Back within the minute: the "left" line is withdrawn, and a session that saw it hears so.
+  const q = office();
+  q.s.setPeople({ hq: [boss, mikael] }, T0);
+  q.s.setPeople({ hq: [boss] }, T0 + 60_000);
+  assert.match(run(q, prompt(q.boss)).context, /left\./);
+  q.s.setPeople({ hq: [boss, mikael] }, T0 + 90_000);
+  assert.match(run(q, prompt(q.boss)).context, /Mikael is at `hq-nametest` again/);
+});
+
+test('silent when someone only joined', () => {
+  const o = office();
+  o.s.setPeople({ hq: [boss, mikael] }, T0);
+  o.s.setPeople({ hq: [boss] }, T0 + 60_000);
+  assert.match(run(o, prompt(o.boss)).context, /left/);
+  o.s.setPeople({ hq: [boss, { name: 'Erik', agent: 'hq-api', role: 'worker', repo: 'api' }] }, T0 + 5 * 60_000);
+  assert.strictEqual(run(o, prompt(o.boss)).out, '');
+});
+
+test("the session's project folder counts, not where it cd'd to", () => {
+  const o = office();
+  o.s.setPeople({ hq: [boss, mikael] }, T0);
+  o.s.setPeople({ hq: [boss] }, T0 + 60_000);
+  fs.mkdirSync(path.join(o.boss, 'inbox'));
+  assert.strictEqual(run(o, prompt(path.join(o.boss, 'inbox'), 'a')).out, '', 'cwd alone: not the boss folder');
+  assert.match(run(o, prompt(path.join(o.boss, 'inbox'), 'b'), { CLAUDE_PROJECT_DIR: o.boss }).context, /left/);
+  const worker = fs.mkdtempSync(path.join(os.tmpdir(), 'worktree-'));
+  assert.strictEqual(run(o, prompt(o.boss, 'c'), { CLAUDE_PROJECT_DIR: worker }).out, '', "a worker that cd'd into the boss folder");
 });
 
 test('never a non-zero exit or output on bad input', () => {

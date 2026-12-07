@@ -42,6 +42,12 @@ test('a desk missing from one snapshot and back with the same name leaves no tra
   assert.deepStrictEqual(diffPeople([boss], [boss, mikael], gap, T0 + FLAP_MS + MIN).map((c) => c.type), ['back', 'left']);
 });
 
+test("the boss's own row never makes a change line", () => {
+  const bob = { ...boss, name: 'Bob' };
+  assert.deepStrictEqual(diffPeople([boss, mikael], [bob, mikael], [], T0), []);
+  assert.deepStrictEqual(diffPeople([boss, mikael], [mikael], [], T0), []);
+});
+
 test('a new agent and an unchanged roster add nothing; rows without an agent name are ignored', () => {
   assert.deepStrictEqual(diffPeople([boss], [boss, mikael], [], T0), []);
   assert.deepStrictEqual(diffPeople([boss, mikael], [boss, mikael], [], T0), []);

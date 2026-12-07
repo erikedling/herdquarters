@@ -1,9 +1,9 @@
 // Claude Code hook (UserPromptSubmit and SessionStart) for every Claude agent
-// the office starts: `people-hook.js <seen dir> <orchestrators dir>`. Only in a
-// boss folder (a direct child of the orchestrators dir with a PEOPLE.md) does
-// it speak: when PEOPLE.md changed since this session last saw it, it adds a
-// note with who left, who took over whose agent name, and the current table,
-// so the boss does not act on a name it remembers from before. One marker per
+// the office starts: `people-hook.js <seen dir> <orchestrators dir>`. Only for a
+// session started in a boss folder (a direct child of the orchestrators dir with
+// a PEOPLE.md) does it speak: when someone left or took over an agent name since
+// the session last saw PEOPLE.md, it adds those lines and the current table, so
+// the boss does not act on a name it remembers from before. One marker per
 // session in the seen dir. It never blocks the prompt: it always exits 0 and
 // says nothing when anything goes wrong.
 const fs = require('node:fs');
@@ -15,11 +15,12 @@ const MARK_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 const safeId = (id) => String(id).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120);
 
-function bossFolder(cwd, orchestratorsDir) {
-  if (typeof cwd !== 'string' || !cwd || !orchestratorsDir) return null;
-  const dir = real(cwd);
-  if (path.dirname(dir) !== real(orchestratorsDir)) return null;
-  return fs.existsSync(path.join(dir, 'PEOPLE.md')) ? dir : null;
+// Where the session started (the hooks' CLAUDE_PROJECT_DIR), so a boss that cd'd into inbox/ still hears.
+function bossFolder(dir, orchestratorsDir) {
+  if (typeof dir !== 'string' || !dir || !orchestratorsDir) return null;
+  const folder = real(dir);
+  if (path.dirname(folder) !== real(orchestratorsDir)) return null;
+  return fs.existsSync(path.join(folder, 'PEOPLE.md')) ? folder : null;
 }
 
 // The table (or the "nobody" line) and the change lines of a PEOPLE.md.
@@ -48,26 +49,37 @@ function writeMark(dir, file, mark, now) {
   }
 }
 
+// Facts only: the brief's People rule says what to do about a name that left.
 function note(file, changes, table, sinceLastSeen) {
   return [
     sinceLastSeen
-      ? `Herdquarters: the people in this office changed since you last looked (${file}).`
-      : `Herdquarters: the people in this office (${file}) changed recently; names in your earlier context or summary may be out of date.`,
-    ...(changes.length
-      ? ['Changes, newest first:', ...changes]
-      : ['Nobody left or took over an agent name; the table changed.']),
-    'A name the user uses may belong to someone who left. Before acting on a name, check it against this table; if that person left, tell the user who has the agent name now and ask before acting on them.',
+      ? `Herdquarters: PEOPLE.md (${file}) changed since this session last read it.`
+      : `Herdquarters: PEOPLE.md (${file}) lists recent changes to who sits at which desk.`,
+    'Changes, newest first:',
+    ...changes,
+    'Names in your earlier context may be out of date; the People rule in your brief says how to handle a name that left.',
     'Current people:',
     ...table,
   ].join('\n');
 }
 
+// A "left" line this session saw that is gone again, its person back at the same agent name (a short gap).
+function backAgain(seen, changes, table) {
+  const out = [];
+  for (const line of seen) {
+    if (changes.includes(line)) continue;
+    const m = String(line).match(/^- (.+?): (.+?) \(`([^`]+)`, [^)]*\) left\.$/);
+    if (m && table.some((row) => row.startsWith(`| ${m[2]} | \`${m[3]}\` |`))) out.push(`- ${m[2]} is at \`${m[3]}\` again; the "left" line above was a short gap.`);
+  }
+  return out;
+}
+
 // The additionalContext for this hook input, or null to stay silent. Updates the session's marker.
-function peopleNote(input, { seenDir, orchestratorsDir, now = Date.now() } = {}) {
+function peopleNote(input, { seenDir, orchestratorsDir, env = process.env, now = Date.now() } = {}) {
   if (!input || typeof input !== 'object' || !input.session_id || !seenDir) return null;
   const event = input.hook_event_name;
   if (event !== 'UserPromptSubmit' && event !== 'SessionStart') return null;
-  const folder = bossFolder(input.cwd, orchestratorsDir);
+  const folder = bossFolder(env.CLAUDE_PROJECT_DIR || input.cwd, orchestratorsDir);
   if (!folder) return null;
   const file = path.join(folder, 'PEOPLE.md');
   const text = fs.readFileSync(file, 'utf8');
@@ -77,15 +89,15 @@ function peopleNote(input, { seenDir, orchestratorsDir, now = Date.now() } = {})
   const mark = readMark(markFile);
   try { writeMark(seenDir, markFile, { hash, seen: changes }, now); } catch { /* says it again next time */ }
 
-  if (event === 'SessionStart') {
-    // A new or cleared session reads PEOPLE.md from its brief; a resumed or compacted one may carry old names.
-    if (input.source === 'startup' || input.source === 'clear') return null;
-    return changes.length ? note(file, changes, table, false) : null;
-  }
-  if (mark && mark.hash === hash) return null;
-  const fresh = mark ? changes.filter((c) => !mark.seen.includes(c)) : changes;
-  if (!mark && !fresh.length) return null;
-  return note(file, fresh, table, !!mark);
+  // A new or cleared session reads PEOPLE.md from its brief. A compacted or
+  // forked one may carry old names in a summary or copy, so it hears them all;
+  // a resumed one replays what it was told before, so it goes by its marker.
+  const source = event === 'SessionStart' ? input.source : null;
+  if (source === 'startup' || source === 'clear') return null;
+  if (!mark || source === 'compact' || source === 'fork') return changes.length ? note(file, changes, table, false) : null;
+  if (mark.hash === hash) return null;
+  const fresh = [...changes.filter((c) => !mark.seen.includes(c)), ...backAgain(mark.seen, changes, table)];
+  return fresh.length ? note(file, fresh, table, true) : null; // someone only joined: the boss started them
 }
 
 function readStdin() {
