@@ -10,6 +10,10 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { parseWatches, watchFromInput, addWatchLine, removeWatchLine, DEFAULT_INTERVAL } = require('./slack');
+const { HISTORY_FILE: PEOPLE_HISTORY, normalizePeople, parseRoster, diffPeople, changesMarkdown } = require('./people');
+
+// Files in a boss folder the office writes itself, with writeIfChanged's temporary names.
+const OFFICE_WRITES = new Set(['PEOPLE.md', PEOPLE_HISTORY].flatMap((f) => [f, `${f}.tmp`]));
 
 // git in a checkout; resolves stdout, rejects with stderr in the message.
 function git(cwd, args) {
@@ -206,27 +210,28 @@ const SLACK_SETTINGS = {
 };
 const WATCHES_HEAD = '# Slack watches\n\nOne per line: `- thread|channel|dm <Slack link, #channel or @name> — <why>`.\n\n';
 
-// inbox/*.md → [{ file, kind, from, at, text }]; handled files live in inbox/done/.
 // PEOPLE.md: the name on each desk next to the herdr agent name, so the boss
-// knows who the user means by "ask Patrik". people: [{name, agent, role, repo}].
-function peopleMarkdown(people) {
-  const cell = (v) => String(v || '').replace(/[|`\r\n]/g, ' ').trim(); // values come from the renderer
-  const cap = (n) => cell(n).charAt(0).toUpperCase() + cell(n).slice(1).toLowerCase();
+// knows who the user means by "ask Patrik". people: [{name, agent, role, repo}];
+// changes: newest first, as people.js diffPeople() keeps them.
+function peopleMarkdown(people, changes = [], timeZone) {
   const order = { boss: 0, worker: 1, qa: 2, ops: 3 };
-  const rows = [...people]
-    .sort((a, b) => (order[a.role] ?? 3) - (order[b.role] ?? 3) || String(a.name).localeCompare(String(b.name)))
-    .map((p) => `| ${cap(p.name)} | ${cell(p.agent) ? `\`${cell(p.agent)}\`` : '–'} | ${p.role === 'boss' ? 'boss (you)' : cell(p.role) || '–'} | ${cell(p.repo) || '–'} |`);
+  const rows = normalizePeople(people)
+    .sort((a, b) => (order[a.role] ?? 3) - (order[b.role] ?? 3) || a.name.localeCompare(b.name))
+    .map((p) => `| ${p.name} | ${p.agent ? `\`${p.agent}\`` : '–'} | ${p.role === 'boss' ? 'boss (you)' : p.role || '–'} | ${p.repo || '–'} |`);
+  const empty = changes.length ? '_Nobody is at a desk._' : '_Nobody is at a desk yet._';
   return [
     '# People',
     '',
     'Written by the office whenever someone sits down or leaves. The name is the one',
     'on their desk; use the agent name in herdr commands.',
     '',
-    ...(rows.length ? ['| name | agent name | role | repo |', '|---|---|---|---|', ...rows] : ['_Nobody is at a desk yet._']),
+    ...(rows.length ? ['| name | agent name | role | repo |', '|---|---|---|---|', ...rows] : [empty]),
     '',
+    ...changesMarkdown(changes, timeZone),
   ].join('\n');
 }
 
+// inbox/*.md → [{ file, kind, from, at, text }]; handled files live in inbox/done/.
 function readInbox(dir) {
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.md')); } catch { return []; }
@@ -261,6 +266,21 @@ function setFrontmatter(raw, key, value) {
   if (i === -1) lines.push(line); else lines[i] = line;
   return `---\n${lines.join('\n')}\n---\n${raw.slice(fm[0].length)}`;
 }
+
+// Step 1 of the boss brief's "Opening a worker", around the base commands
+// (OrchestratorStore#baseCommands): what the worktree starts from, and what to
+// do when the commands stop before `worktree create`. One string per line.
+const DEFAULT_BASE_DESC = "origin's default branch (`origin/HEAD`), fetched fresh";
+const DEFAULT_BASE_FALLBACK = [
+  'If it stops before `worktree create` (offline, no remote, no default',
+  'branch on origin), run the create without `--base` and tell the user that',
+  "worktree starts from the repo's current HEAD.",
+];
+const explicitBaseFallback = (base) => [
+  `If \`${base}\` does not resolve in a repo, ask the user before creating`,
+  'that worktree. If the fetch failed (the create still runs), tell the user',
+  'the base may be behind origin.',
+];
 
 class OrchestratorStore {
   // client: HerdrClient (null in fixture mode). onChange(): called when a
@@ -345,7 +365,7 @@ class OrchestratorStore {
   watch(slug) {
     if (this.watchers.has(slug)) return;
     const bump = (_event, file) => {
-      if (file === 'PEOPLE.md') return; // the office writes it itself (setPeople)
+      if (OFFICE_WRITES.has(file)) return; // the office writes them itself (setPeople)
       clearTimeout(this.changeTimer); this.changeTimer = setTimeout(() => this.onChange(), 300);
     };
     const ws = [];
@@ -706,15 +726,37 @@ ${text}
 `;
   }
 
+  // How the boss finds a new worktree's base: fetch, then the commit of
+  // origin/HEAD (or of the orchestrator's base). A commit rather than a ref,
+  // so git sets no upstream that a plain push would follow.
+  baseCommands(json) {
+    const fetch = 'GIT_TERMINAL_PROMPT=0 git -C "$r" fetch --quiet origin';
+    const rev = (ref) => `git -C "$r" rev-parse --verify --quiet ${shellQuote(`${ref}^{commit}`)}`;
+    // A base the user gave may be local, so it goes ahead even if the fetch fails.
+    if (json.base) return [`${fetch};`, `base=$(${rev(json.base)}) &&`];
+    return [
+      `${fetch} &&`,
+      `  base=$(${rev('origin/HEAD')} ||`,
+      `    { git -C "$r" remote set-head origin --auto >/dev/null && ${rev('origin/HEAD')}; }) &&`,
+    ];
+  }
+
   brief(json) {
     const repos = json.repos || [];
     const rows = repos.map((r) => `| ${r.name} | \`${workerName(json.slug, r.name)}\` | ${r.branch || '–'} | ${r.path} |`);
     const table = repos.length
       ? ['| repo | worker agent name | current branch | path |', '|---|---|---|---|', ...rows].join('\n')
       : '_No git repos were found directly under the root folder._';
-    return this.fill(this.briefTemplate, json)
+    const lines = this.baseCommands(json);
+    const template = this.briefTemplate
+      .replace(/^([ \t]*)\{\{base_commands\}\}/gm, (_m, indent) => lines.map((l) => indent + l).join('\n'))
+      .replace(/\{\{base_desc\}\}/g, () => (json.base ? `\`${json.base}\`, after a fetch of origin` : DEFAULT_BASE_DESC))
+      .replace(/^([ \t]*)\{\{base_fallback\}\}/gm, (_m, indent) => (json.base ? explicitBaseFallback(json.base) : DEFAULT_BASE_FALLBACK).map((l) => indent + l).join('\n'));
+    return this.fill(template, json)
       .replace(/\{\{user_instructions\}\}/g, this.userInstructionsSection(json))
-      .replace(/\{\{base_line\}\}/g, json.base ? `\nBase for new worktrees: \`${json.base}\` (pass \`--base ${json.base}\` to \`worktree create\`)` : '')
+      .replace(/\{\{base_line\}\}/g, () => (json.base
+        ? `\nBase for new worktrees: \`${json.base}\`, after a fetch (see below)`
+        : "\nBase for new worktrees: origin's default branch, fetched fresh (see below)"))
       .replace(/\{\{repos_table\}\}/g, table);
   }
 
@@ -775,15 +817,24 @@ ${text}
   }
 
   // Who sits where, per orchestrator: { slug: [{name, agent, role, repo}] }.
-  // Only rewrites a PEOPLE.md whose content changed.
-  setPeople(bySlug) {
+  // Adds who left and who took over to the history, and only rewrites a
+  // PEOPLE.md whose content changed.
+  setPeople(bySlug, now = Date.now()) {
     for (const [slug, people] of Object.entries(bySlug || {})) {
       try {
         const file = path.join(this.folder(slug), 'PEOPLE.md');
-        const text = peopleMarkdown(Array.isArray(people) ? people : []);
-        let old = null;
-        try { old = fs.readFileSync(file, 'utf8'); } catch { /* first write */ }
-        if (old !== text) fs.writeFileSync(file, text);
+        const historyFile = path.join(this.folder(slug), PEOPLE_HISTORY);
+        let history = null;
+        try { history = JSON.parse(fs.readFileSync(historyFile, 'utf8')); } catch { /* none yet */ }
+        if (!history || !Array.isArray(history.roster)) {
+          let old = '';
+          try { old = fs.readFileSync(file, 'utf8'); } catch { /* first write */ }
+          history = { roster: parseRoster(old), changes: [] };
+        }
+        const roster = normalizePeople(people);
+        const changes = diffPeople(history.roster, roster, Array.isArray(history.changes) ? history.changes : [], now);
+        writeIfChanged(historyFile, JSON.stringify({ roster, changes }, null, 2) + '\n');
+        writeIfChanged(file, peopleMarkdown(roster, changes, this.timeZone));
       } catch { /* bad slug or a folder that is gone */ }
     }
   }
@@ -938,6 +989,7 @@ ${text}
     this.write(slug, json);
     fs.writeFileSync(path.join(this.folder(slug), 'BOARD.md'), `# ${json.name}\nUpdated: not yet\n\n## Tasks\n\n## Blockers\n`);
     this.writeBrief(json);
+    fs.rmSync(path.join(this.folder(slug), PEOPLE_HISTORY), { force: true });
     fs.writeFileSync(path.join(this.folder(slug), 'PEOPLE.md'), peopleMarkdown([]));
     this.writeHelperBriefs(json);
 

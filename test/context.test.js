@@ -163,7 +163,8 @@ test('pane ids become distinct, safe file names', () => {
 test('the settings point the status line and PostCompact hook at the tap, quoted for spaces', () => {
   const userData = path.join(tmp(), "Application Support", "o'ffice");
   const h = home({ type: 'command', command: 'mine', padding: 2 });
-  const file = ctx.writeTapSettings({ userData, electron: '/Apps/Herd quarters.app/Electron', env: { HOME: h, PATH: '' } });
+  const orchDir = path.join(userData, 'orchestrators');
+  const file = ctx.writeTapSettings({ userData, orchDir, electron: '/Apps/Herd quarters.app/Electron', env: { HOME: h, PATH: '' } });
   assert.strictEqual(file, ctx.settingsFile(userData));
   const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.strictEqual(settings.statusLine.type, 'command');
@@ -173,6 +174,11 @@ test('the settings point the status line and PostCompact hook at the tap, quoted
   assert.deepStrictEqual(argv(settings.statusLine.command), ['/Apps/Herd quarters.app/Electron', ctx.TAP, 'status', ctx.contextDir(userData)]);
   const hook = settings.hooks.PostCompact[0].hooks[0];
   assert.deepStrictEqual(argv(hook.command), ['/Apps/Herd quarters.app/Electron', ctx.TAP, 'compact', ctx.contextDir(userData)]);
+  for (const event of ['UserPromptSubmit', 'SessionStart']) {
+    const people = settings.hooks[event][0].hooks[0];
+    assert.deepStrictEqual(argv(people.command), ['/Apps/Herd quarters.app/Electron', ctx.PEOPLE_HOOK, ctx.peopleSeenDir(userData), orchDir], event);
+    assert.ok(people.timeout > 0 && people.timeout <= 10, `${event} cannot hold up a prompt for long`);
+  }
   assert.ok(fs.statSync(ctx.contextDir(userData)).isDirectory());
 
   const bin = tmp();
@@ -278,6 +284,53 @@ test('the runner quotes node and Electron paths with spaces and quotes', () => {
   const echo = (r) => execFileSync('/bin/sh', ['-c', r.replace('ELECTRON_RUN_AS_NODE=1 "$n"', 'printf %s "$n"')], { encoding: 'utf8' });
   assert.strictEqual(echo(runner), node);
   assert.strictEqual(echo(ctx.nodeRunner({ node: path.join(root, 'gone'), electron: "/Apps/Herd'quarters.app/E" })), "/Apps/Herd'quarters.app/E");
+});
+
+test('the people hook says nothing and exits 0 when its node is gone', () => {
+  const userData = path.join(tmp(), 'Application Support');
+  const orchDir = path.join(userData, 'orchestrators');
+  fs.mkdirSync(path.join(orchDir, 'hq'), { recursive: true });
+  fs.writeFileSync(path.join(orchDir, 'hq', 'PEOPLE.md'), '# People\n');
+  const bin = tmp();
+  fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+  const viaNode = JSON.parse(fs.readFileSync(ctx.writeTapSettings({ userData, orchDir, env: { HOME: home(null), PATH: bin } }), 'utf8'));
+  const viaElectron = JSON.parse(fs.readFileSync(ctx.writeTapSettings({ userData, orchDir, electron: path.join(tmp(), 'gone', 'Electron'), env: { HOME: home(null), PATH: '' } }), 'utf8'));
+  fs.rmSync(bin, { recursive: true });
+  const input = JSON.stringify({ session_id: 's', cwd: path.join(orchDir, 'hq'), hook_event_name: 'UserPromptSubmit', prompt: 'hi' });
+  for (const settings of [viaNode, viaElectron]) {
+    for (const event of ['UserPromptSubmit', 'SessionStart']) {
+      const r = spawnSync('/bin/sh', ['-c', settings.hooks[event][0].hooks[0].command], { input, encoding: 'utf8' });
+      assert.strictEqual(r.status, 0, event);
+      assert.strictEqual(r.stderr, '', event);
+      assert.strictEqual(r.stdout, '', event);
+    }
+  }
+});
+
+test('the people hook runs through the same lasting node, and Electron once that node is gone', () => {
+  const fnm = fakeFnm({ node: process.execPath });
+  const userData = path.join(tmp(), 'Application Support');
+  const orchDir = path.join(userData, 'orchestrators');
+  fs.mkdirSync(path.join(orchDir, 'hq'), { recursive: true });
+  fs.writeFileSync(path.join(orchDir, 'hq', 'PEOPLE.md'), '# People\n');
+  const env = { HOME: home(null), PATH: `${path.join(fnm.shell, 'bin')}:/usr/bin:/bin` };
+  const electron = path.join(fs.realpathSync(tmp()), 'Electron');
+  fs.writeFileSync(electron, `#!/bin/sh\necho "$ELECTRON_RUN_AS_NODE" > '${electron}.ran'\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+  const settings = JSON.parse(fs.readFileSync(ctx.writeTapSettings({ userData, orchDir, electron, env }), 'utf8'));
+  const expected = ctx.peopleHookCommand({ node: fnm.alias, electron, seenDir: ctx.peopleSeenDir(userData), orchDir });
+  const input = JSON.stringify({ session_id: 's', cwd: path.join(orchDir, 'hq'), hook_event_name: 'SessionStart', source: 'startup' });
+  for (const event of ['UserPromptSubmit', 'SessionStart']) {
+    const command = settings.hooks[event][0].hooks[0].command;
+    assert.strictEqual(command, expected, event);
+    assert.ok(!command.includes('fnm_multishells'), event);
+  }
+  const run = () => spawnSync('/bin/sh', ['-c', settings.hooks.SessionStart[0].hooks[0].command], { input, encoding: 'utf8' });
+  fs.unlinkSync(fnm.shell);
+  assert.strictEqual(run().status, 0);
+  assert.ok(!fs.existsSync(`${electron}.ran`), 'the fnm alias ran it');
+  fs.rmSync(path.join(fnm.root, 'fnm'), { recursive: true });
+  assert.strictEqual(run().status, 0);
+  assert.strictEqual(fs.readFileSync(`${electron}.ran`, 'utf8').trim(), '1', 'Electron ran it as node');
 });
 
 test('the tap works as the settings run it, through the shell', () => {
