@@ -120,7 +120,26 @@ test('someone back after the boss heard they left is reported, never "nothing ch
   q.s.setPeople({ hq: [boss] }, T0 + 60_000);
   assert.match(run(q, prompt(q.boss)).context, /left\./);
   q.s.setPeople({ hq: [boss, mikael] }, T0 + 90_000);
-  assert.match(run(q, prompt(q.boss)).context, /Mikael is at `hq-nametest` again/);
+  q.s.setPeople({ hq: [boss, mikael, { name: 'Erik', agent: 'hq-api', role: 'worker', repo: 'api' }] }, T0 + 120_000);
+  q.s.setPeople({ hq: [boss, mikael] }, T0 + 200_000);
+  const lines = run(q, prompt(q.boss)).context.split('\n').filter((l) => l.startsWith('- '));
+  assert.strictEqual(lines[0], '- Mikael is at `hq-nametest` again; the earlier "left" line for Mikael was a short gap.', 'newest news first');
+});
+
+test('a "left" line that aged out is not called a short gap', () => {
+  const DAY = 24 * 60 * 60_000;
+  const erik = { name: 'Erik', agent: 'hq-api', role: 'worker', repo: 'api' };
+  for (const ago of [7 * DAY + 60_000, 8 * DAY]) {
+    const o = office();
+    const t = Date.now() - ago;
+    o.s.setPeople({ hq: [boss, mikael] }, t - 60_000);
+    o.s.setPeople({ hq: [boss] }, t);
+    o.s.setPeople({ hq: [boss, mikael] }, t + 2 * 60_000);
+    const seen = run(o, prompt(o.boss)).context;
+    assert.match(seen, /Mikael is back at `hq-nametest`\./);
+    o.s.setPeople({ hq: [boss, mikael, erik] }); // a week on: the "left" line (and maybe the "back" one) aged out
+    assert.strictEqual(run(o, prompt(o.boss)).out, '', `${ago / DAY} days`);
+  }
 });
 
 test('silent when someone only joined', () => {

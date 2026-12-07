@@ -17,12 +17,12 @@ const settingsFile = (userData) => path.join(userData, 'claude-context-settings.
 const peopleSeenDir = (userData) => path.join(userData, 'people-seen');
 
 // A real node starts in a tenth of the time Electron does; Electron as node is the fallback.
-// The real path, not a version manager's per-shell link that is gone after that shell.
+// Kept as found: a version manager's shim may be a link to a dispatcher that reads argv[0].
 function findNode(env = process.env) {
   for (const dir of String(env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
     const file = path.join(dir, 'node');
-    try { fs.accessSync(file, fs.constants.X_OK); if (fs.statSync(file).isFile()) return fs.realpathSync(file); } catch { /* next */ }
+    try { fs.accessSync(file, fs.constants.X_OK); if (fs.statSync(file).isFile()) return file; } catch { /* next */ }
   }
   return null;
 }

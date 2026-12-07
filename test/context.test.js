@@ -185,12 +185,13 @@ test('the settings point the status line and PostCompact hook at the tap, quoted
   fs.writeFileSync(path.join(bin, 'node'), '#!/bin/sh\n', { mode: 0o755 });
   ctx.writeTapSettings({ userData, electron: '/E', env: { HOME: h, PATH: `/nowhere:${bin}` } });
   const again = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.deepStrictEqual(argv(again.statusLine.command).slice(0, 2), [fs.realpathSync(path.join(bin, 'node')), ctx.TAP], 'a node on PATH is used directly');
+  assert.deepStrictEqual(argv(again.statusLine.command).slice(0, 2), [path.join(bin, 'node'), ctx.TAP], 'a node on PATH is used directly');
 
-  // A version manager's per-shell folder links to the real node; that folder may be gone tomorrow.
-  const shim = tmp();
-  fs.symlinkSync(path.join(bin, 'node'), path.join(shim, 'node'));
-  assert.strictEqual(ctx.findNode({ PATH: shim }), fs.realpathSync(path.join(bin, 'node')));
+  // mise and Volta shims link `node` to one dispatcher that picks the tool by argv[0].
+  const shims = tmp();
+  fs.writeFileSync(path.join(bin, 'mise'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.symlinkSync(path.join(bin, 'mise'), path.join(shims, 'node'));
+  assert.strictEqual(ctx.findNode({ PATH: shims }), path.join(shims, 'node'), 'the shim path, not the dispatcher');
 });
 
 test('the people hook says nothing and exits 0 when its node is gone', () => {

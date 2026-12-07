@@ -63,13 +63,22 @@ function note(file, changes, table, sinceLastSeen) {
   ].join('\n');
 }
 
-// A "left" line this session saw that is gone again, its person back at the same agent name (a short gap).
-function backAgain(seen, changes, table) {
+// A "left" line this session saw that the office withdrew because the person
+// came back within the minute. A line that aged out or fell off the cap is not
+// one: its agent still has a newer line, or the line is days old.
+const FLAP_LINE_MAX_AGE_MS = 6 * 24 * 60 * 60 * 1000;
+function backAgain(seen, changes, table, now) {
   const out = [];
   for (const line of seen) {
     if (changes.includes(line)) continue;
-    const m = String(line).match(/^- (.+?): (.+?) \(`([^`]+)`, [^)]*\) left\.$/);
-    if (m && table.some((row) => row.startsWith(`| ${m[2]} | \`${m[3]}\` |`))) out.push(`- ${m[2]} is at \`${m[3]}\` again; the "left" line above was a short gap.`);
+    const m = String(line).match(/^- (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)\b.*?: (.+?) \(`([^`]+)`, [^)]*\) left\.$/);
+    if (!m) continue;
+    const [, y, mo, d, h, mi, name, agent] = m;
+    // Read as UTC: the zone is only an abbreviation, and hours do not matter against days.
+    if (now - Date.UTC(+y, +mo - 1, +d, +h, +mi) > FLAP_LINE_MAX_AGE_MS) continue;
+    if (changes.some((c) => c.includes(`\`${agent}\``))) continue;
+    if (!table.some((row) => row.startsWith(`| ${name} | \`${agent}\` |`))) continue;
+    out.push(`- ${name} is at \`${agent}\` again; the earlier "left" line for ${name} was a short gap.`);
   }
   return out;
 }
@@ -96,7 +105,7 @@ function peopleNote(input, { seenDir, orchestratorsDir, env = process.env, now =
   if (source === 'startup' || source === 'clear') return null;
   if (!mark || source === 'compact' || source === 'fork') return changes.length ? note(file, changes, table, false) : null;
   if (mark.hash === hash) return null;
-  const fresh = [...changes.filter((c) => !mark.seen.includes(c)), ...backAgain(mark.seen, changes, table)];
+  const fresh = [...backAgain(mark.seen, changes, table, now), ...changes.filter((c) => !mark.seen.includes(c))];
   return fresh.length ? note(file, fresh, table, true) : null; // someone only joined: the boss started them
 }
 
