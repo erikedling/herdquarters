@@ -22,6 +22,11 @@ const { Updater } = require('./updater');
 const { UsageMonitor, readClaude, readCodex, probeDir } = require('./usage');
 const { writeTapSettings, contextDir, contextFiles, readContexts, trackAgents, attachContext, contextPayload, pruneContexts } = require('./context');
 const { createAgentModels } = require('./agent-models');
+// OFFICE_DEMO=1: the scripted demo office (demo/, DEMO.md), built on fixture mode.
+if (process.env.OFFICE_DEMO) process.env.OFFICE_FIXTURE = '1';
+const demo = process.env.OFFICE_DEMO ? require('./demo') : null;
+// What fixture runs draw: the demo's office, or the plain fixture.
+const fixture = () => demo || require('./fixture');
 app.setName(APP_NAME); // the menu bar and dock label come from the bundle: see scripts/brand.js
 // Electron derives the data directory from the product name; keep the one the
 // app has always used so settings and orchestrators stay where they are.
@@ -34,6 +39,9 @@ if (!process.env.OFFICE_SCREENSHOT) app.setPath('userData', realUserData);
 const devUserData = process.env.OFFICE_USER_DATA ? path.resolve(process.env.OFFICE_USER_DATA) : null;
 if (devUserData && isRealDataFolder(devUserData, realUserData)) {
   console.error('OFFICE_USER_DATA must not be the real data folder or inside it');
+  app.exit(1);
+} else if (demo && !devUserData) {
+  console.error('OFFICE_DEMO needs OFFICE_USER_DATA, so it never shares the real app\'s data or lock (use scripts/demo.sh)');
   app.exit(1);
 } else if (devUserData) {
   require('node:fs').mkdirSync(devUserData, { recursive: true });
@@ -56,7 +64,7 @@ const client = new HerdrClient();
 const agentModels = createAgentModels();
 let win = null;
 const toRenderer = (channel, payload) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); };
-const terminals = new StreamManager(toRenderer);
+const terminals = demo ? demo.terminals(toRenderer) : new StreamManager(toRenderer);
 const worktreeLister = createWorktreeLister(client);
 // Set by shell/bootstrap.js when the Dock app runs this checkout; absent under npm start.
 const updater = new Updater({
@@ -74,14 +82,15 @@ const updater = new Updater({
 // Orchestrators (boss + workers). Folders live under userData; in fixture
 // mode the prototype's fixture/orchestrators so the fixture can ship one.
 let orchestrators = null;
-const orchestratorsDir = () => (process.env.OFFICE_FIXTURE
+const orchestratorsDir = () => (demo ? demo.orchestratorsDir() : process.env.OFFICE_FIXTURE
   ? path.join(__dirname, 'fixture', 'orchestrators')
   : path.join(app.getPath('userData'), 'orchestrators'));
 function ensureOrchestrators() {
   if (orchestrators) return orchestrators;
   orchestrators = new OrchestratorStore({
     dir: orchestratorsDir(),
-    client: process.env.OFFICE_FIXTURE ? null : client,
+    client: demo ? demo.client : process.env.OFFICE_FIXTURE ? null : client,
+    ...(demo ? demo.storeOptions() : {}),
     briefTemplate: require('node:fs').readFileSync(path.join(__dirname, 'orchestrator-brief.md'), 'utf8'),
     skillTemplate: require('node:fs').readFileSync(path.join(__dirname, 'orchestrator-skill.md'), 'utf8'),
     qaTemplate: require('node:fs').readFileSync(path.join(__dirname, 'qa-brief.md'), 'utf8'),
@@ -159,7 +168,7 @@ function ensureAssistant() {
 }
 let fixtureConfig = {}; // fixture runs keep the settings here, so the days can be tried out
 function sendAssistant() {
-  if (process.env.OFFICE_FIXTURE) return toRenderer('assistant', require('./fixture').assistant(fixtureConfig, dueNotes(ensureNotes().list(), Date.now())));
+  if (process.env.OFFICE_FIXTURE) return toRenderer('assistant', fixture().assistant(fixtureConfig, dueNotes(ensureNotes().list(), Date.now())));
   toRenderer('assistant', ensureAssistant().view(session));
 }
 // Notes on the corkboard (notes.js). They live in the assistant's folder, so it
@@ -172,8 +181,8 @@ function ensureNotes() {
   if (notes) return notes;
   const fs = require('node:fs');
   if (process.env.OFFICE_FIXTURE) {
-    notes = new NotesStore({ dir: fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'hq-notes-')) });
-    require('./fixture').seedNotes(notes);
+    notes = new NotesStore({ dir: demo ? demo.notesDir() : fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'hq-notes-')) });
+    fixture().seedNotes(notes);
   } else {
     notes = ensureAssistant().notes;
   }
@@ -227,7 +236,7 @@ const refresh = coalesce(refreshOnce);
 async function refreshOnce() {
   if (process.env.OFFICE_DEBUG) console.log('[debug] refresh +%dms', Date.now() - t0);
   if (process.env.OFFICE_FIXTURE) {
-    send({ ok: true, snapshot: require('./fixture').snapshot(), worktrees: require('./fixture').worktrees(), orchestrators: ensureOrchestrators().list(), at: Date.now() });
+    send({ ok: true, snapshot: fixture().snapshot(), worktrees: fixture().worktrees(), orchestrators: ensureOrchestrators().list(), at: Date.now() });
     return;
   }
   try {
@@ -379,9 +388,9 @@ ipcMain.handle('refresh', () => refresh());
 let usage = null;
 function ensureUsage() {
   if (usage) return usage;
-  const fixture = process.env.OFFICE_FIXTURE && !process.env.OFFICE_USAGE_LIVE ? require('./fixture') : null;
-  const dir = fixture ? null : probeDir(app.getPath('userData'));
-  const read = (id, real) => (fixture ? async () => fixture.usage()[id] : real);
+  const fake = process.env.OFFICE_FIXTURE && !process.env.OFFICE_USAGE_LIVE ? fixture() : null;
+  const dir = fake ? null : probeDir(app.getPath('userData'));
+  const read = (id, real) => (fake ? async () => fake.usage()[id] : real);
   usage = new UsageMonitor({
     providers: [
       { id: 'claude', name: 'Claude', read: read('claude', ({ signal }) => readClaude({ dir, signal })) },
@@ -429,7 +438,7 @@ ipcMain.handle('notes-update', (_e, { file, patch }) => notesCall((n) => ({ note
 ipcMain.handle('notes-done', (_e, { file }) => notesCall((n) => ({ note: n.done(file) })));
 ipcMain.handle('notes-remove', (_e, { file }) => notesCall((n) => { n.remove(file); }));
 ipcMain.handle('assistant-seen', () => assistantCall((a) => a.markMorningSeen()));
-ipcMain.handle('assistant-history', () => (process.env.OFFICE_FIXTURE ? require('./fixture').assistantChat() : ensureAssistant().chat()));
+ipcMain.handle('assistant-history', () => (process.env.OFFICE_FIXTURE ? fixture().assistantChat() : ensureAssistant().chat()));
 ipcMain.handle('assistant-office', (_e, markdown) => assistantCall((a) => a.writeOffice(markdown)));
 // images: [{ mediaType, data }] (base64) the user pasted, dropped or picked.
 ipcMain.handle('assistant-send', (_e, text, images) => assistantCall((a) => {
@@ -636,7 +645,14 @@ app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMin
 app.whenReady().then(() => {
   if (process.platform === 'darwin' && app.dock && require('node:fs').existsSync(ICON)) app.dock.setIcon(ICON);
   createWindow();
-  ensureStructureSubscription();
+  if (demo) {
+    demo.install({
+      ipcMain, win, refresh, store: ensureOrchestrators, notes: ensureNotes, usage: ensureUsage,
+      sendAssistant, sendNotes, toRenderer,
+    });
+  } else {
+    ensureStructureSubscription();
+  }
   // Fallback poll in case an event slips past the subscriptions.
   setInterval(refresh, 3000);
   // The assistant's clock: reminders, the morning brief and dreaming.

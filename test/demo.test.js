@@ -1,0 +1,171 @@
+// The demo office (demo/, DEMO.md): the beat timeline is pure and can be
+// entered in any order, every screen draws at any size, and the controller
+// keeps its data in the scratch folder and fakes herdr well enough to Restore.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { BEATS, indexOf, nextBeat, prevBeat, parseBeat, keyAction, sceneAt, allFiles } = require('../demo/timeline');
+const { screen, strip, SCRIPTS } = require('../demo/screens');
+const { createWorld, personaFor } = require('../demo/world');
+const { parseBoard, readInbox } = require('../orchestrators');
+
+const persona = personaFor('Fredrik');
+const T0 = new Date(2026, 11, 16, 12, 0).getTime();
+const opts = { enteredAt: T0, now: T0 + 60_000, persona };
+const scenes = BEATS.map((_, i) => sceneAt(i, opts));
+const between = (id, from, until) => indexOf(id) >= indexOf(from) && (!until || indexOf(id) < indexOf(until));
+
+test('beat ids are unique and navigation stays inside the timeline', () => {
+  assert.strictEqual(new Set(BEATS.map((b) => b.id)).size, BEATS.length);
+  assert.strictEqual(prevBeat(0), 0);
+  assert.strictEqual(nextBeat(BEATS.length - 1), BEATS.length - 1);
+  assert.strictEqual(nextBeat(3), 4);
+  assert.strictEqual(parseBeat(''), 0);
+  assert.strictEqual(parseBeat('3'), 2);
+  assert.strictEqual(parseBeat('99'), BEATS.length - 1);
+  assert.strictEqual(parseBeat('alert'), indexOf('alert'));
+  assert.strictEqual(parseBeat('no-such-beat'), 0);
+});
+
+test('keys: Cmd+Shift+arrows, PageDown/PageUp, Cmd+Shift+0 and Cmd+Shift+B; nothing else', () => {
+  const key = (key, mods = {}) => keyAction({ type: 'keyDown', key, code: mods.code || '', meta: false, shift: false, alt: false, control: false, ...mods });
+  assert.strictEqual(key('ArrowRight', { meta: true, shift: true }), 'next');
+  assert.strictEqual(key('ArrowLeft', { meta: true, shift: true }), 'prev');
+  assert.strictEqual(key('PageDown'), 'next');
+  assert.strictEqual(key('PageUp'), 'prev');
+  assert.strictEqual(key(')', { meta: true, shift: true, code: 'Digit0' }), 'start');
+  assert.strictEqual(key('B', { meta: true, shift: true, code: 'KeyB' }), 'indicator');
+  assert.strictEqual(key('ArrowRight'), null, 'a plain arrow is the terminal\'s');
+  assert.strictEqual(key('ArrowRight', { meta: true }), null, 'Cmd+→ is line end in the terminal');
+  assert.strictEqual(key('ArrowRight', { alt: true }), null, 'Option+→ moves tabs');
+  assert.strictEqual(key('PageDown', { shift: true }), null);
+  assert.strictEqual(keyAction({ type: 'keyUp', key: 'PageDown' }), null);
+});
+
+test('a scene depends only on its beat and times, so any order gives the same office', () => {
+  const forward = BEATS.map((_, i) => JSON.stringify(sceneAt(i, opts)));
+  const backward = BEATS.map((_, i) => BEATS.length - 1 - i).map((i) => JSON.stringify(sceneAt(i, opts))).reverse();
+  assert.deepStrictEqual(forward, backward);
+});
+
+test('every beat sets every scripted agent, and every file any beat writes is listed for cleanup', () => {
+  const world = createWorld({ persona, orchDir: '/tmp/demo-orchs' });
+  const owned = allFiles(opts);
+  for (const sc of scenes) {
+    for (const a of world.agents) assert.ok(sc.agents[a.role], `${sc.beat.id}: no state for ${a.role}`);
+    for (const f of Object.keys(sc.files)) assert.ok(owned.has(f));
+  }
+  for (const role of Object.keys(scenes[0].agents)) assert.ok(SCRIPTS[role], `no terminal script for ${role}`);
+});
+
+test('the boards parse, and each case shows up exactly in its beats', () => {
+  for (const sc of scenes) {
+    const id = sc.beat.id;
+    const boards = Object.entries(sc.files).filter(([f]) => f.endsWith('/BOARD.md'));
+    assert.strictEqual(boards.length, 4, id);
+    for (const [, raw] of boards) assert.ok(parseBoard(raw).tasks.length >= 3, id);
+    const board = (slug) => parseBoard(sc.files[`${slug}/BOARD.md`]);
+    const status = (role) => sc.agents[role].status;
+
+    assert.strictEqual(status('express-delivery/orders-api') === 'working', !between(id, 'api-done'), `api worker ${id}`);
+    assert.strictEqual(status('express-delivery/shop-web') === 'blocked', between(id, 'permission', 'answers'), `permission ${id}`);
+    assert.strictEqual(board('express-delivery').questions.length, between(id, 'boss-asks', 'answers') ? 1 : 0, `question ${id}`);
+    assert.strictEqual(Object.keys(sc.files).some((f) => f.includes('/slack/waiting/')), between(id, 'slack', 'answers'), `slack ${id}`);
+    assert.strictEqual(sc.agents['checkout-cache/ops'].present, between(id, 'deploy'), `ops ${id}`);
+    const alert = Object.entries(sc.files).find(([f]) => f.includes('/alerts/'));
+    assert.strictEqual(!!alert, between(id, 'alert'), `alert ${id}`);
+    if (alert) assert.match(alert[1], between(id, 'recovered') ? /^status: resolved$/m : /^status: open$/m);
+    assert.strictEqual(board('checkout-cache').questions.length, between(id, 'investigate', 'answers') ? 1 : 0, `ops question ${id}`);
+    assert.strictEqual(sc.agents['gift-cards/qa'].present, between(id, 'qa-review'), `qa ${id}`);
+    const gift = board('gift-cards').tasks;
+    assert.strictEqual(gift.every((t) => t.done), between(id, 'qa-approved'), `gift cards done ${id}`);
+    assert.strictEqual(board('search-ranking').next.length > 0, between(id, 'variants'), `variants ${id}`);
+    assert.strictEqual(!!sc.prs['express-delivery/orders-api'], between(id, 'api-done'), `PR ${id}`);
+    assert.strictEqual(sc.reminderDue, id === 'wrap');
+  }
+});
+
+test('inbox files read as the office expects: a question from the worker, QA reviews with a verdict', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-inbox-'));
+  const write = (sc) => { for (const [f, text] of Object.entries(sc.files)) { if (!f.includes('/inbox/') || f.includes('/done/')) continue; fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text); } };
+  write(scenes[indexOf('investigate')]);
+  const [q] = readInbox(path.join(dir, 'checkout-cache', 'inbox'));
+  assert.strictEqual(q.kind, 'question');
+  assert.strictEqual(q.from, 'checkout-cache-orders-api');
+  write(scenes[indexOf('qa-findings')]);
+  const [review] = readInbox(path.join(dir, 'gift-cards', 'inbox'));
+  assert.strictEqual(review.verdict, 'changes requested');
+});
+
+test('the compaction beat drops the context and stamps when it happened', () => {
+  const before = scenes[indexOf('compact') - 1].agents['plain-flaky'].context;
+  const after = scenes[indexOf('compact')].agents['plain-flaky'].context;
+  assert.ok(before.pct >= 65 && !before.compactedAt);
+  assert.ok(after.pct < 30 && after.compactedAt);
+});
+
+test('every screen draws at a small and a large size without spilling over', () => {
+  const world = createWorld({ persona, orchDir: '/tmp/demo-orchs' });
+  const panes = [...world.agents, ...world.panes.filter((p) => !world.agents.some((a) => a.pane_id === p.pane_id))];
+  for (const [cols, rows] of [[48, 16], [140, 50]]) {
+    for (let i = 0; i < BEATS.length; i++) {
+      for (const p of panes) {
+        for (const status of ['working', 'idle', 'blocked']) {
+          const text = screen({ role: p.role || null, kind: p.agent || null, label: p.label || null, cwd: p.cwd, model: p.model, status, i, enteredAt: T0, persona, typed: ['hello'], input: 'hi', cols, rows });
+          const lines = text.replace(/^\x1b\[\?25l\x1b\[2J\x1b\[H/, '').split('\r\n');
+          assert.ok(lines.length <= rows, `${p.pane_id} beat ${i}: ${lines.length} rows`);
+          for (const l of lines) assert.ok(strip(l).length <= cols, `${p.pane_id} beat ${i} ${status}: "${strip(l)}" is wider than ${cols}`);
+        }
+      }
+    }
+  }
+});
+
+test('demo controller: seeds the scratch folder, writes a beat, and Restore works against the fake herdr', async () => {
+  const data = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'demo-ctl-')), 'data');
+  process.env.OFFICE_DEMO_DATA = data;
+  const demo = require('../demo');
+  const { OrchestratorStore } = require('../orchestrators');
+  assert.ok(fs.existsSync(path.join(data, '.herdquarters-demo')));
+  const store = new OrchestratorStore({ dir: demo.orchestratorsDir(), client: demo.client, briefTemplate: '# {{name}}\n', ...demo.storeOptions() });
+  try {
+    assert.strictEqual(store.list().length, 4);
+    assert.ok(store.listArchived().length >= 8);
+
+    demo.go(indexOf('alert'));
+    assert.strictEqual(store.list().find((o) => o.slug === 'checkout-cache').alerts[0].status, 'open');
+    store.dismissAlert('checkout-cache', store.list().find((o) => o.slug === 'checkout-cache').alerts[0].file);
+    demo.go(indexOf('investigate'));
+    assert.strictEqual(store.list().find((o) => o.slug === 'checkout-cache').alerts[0].dismissed, 'true', 'a dismissal survives the next beat');
+    demo.go(0);
+    assert.strictEqual(store.list().find((o) => o.slug === 'checkout-cache').alerts.length, 0, 'beat 1 has no alert file');
+
+    const snap = demo.snapshot();
+    assert.ok(snap.agents.some((a) => a.agent === 'codex') && snap.agents.some((a) => a.agent === 'pi') && snap.agents.some((a) => a.agent === 'claude'));
+    assert.ok(!snap.agents.some((a) => a.name === 'checkout-cache-ops'), 'ops sits down at the deploy beat');
+
+    const archived = store.listArchived()[0];
+    await store.restore(archived.id, { qa: false, instructions: '' });
+    const back = store.list().find((o) => o.slug === archived.slug);
+    assert.strictEqual(back.boss.status, 'started');
+    assert.ok(demo.snapshot().agents.some((a) => a.pane_id === back.boss.pane_id), 'the restored boss has a desk');
+    assert.ok(!fs.existsSync(path.join(os.homedir(), '.claude.json')) || !fs.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf8').includes(data), 'folder trust went to the scratch config');
+    assert.ok(fs.readFileSync(path.join(data, 'claude.json'), 'utf8').includes(back.folder));
+
+    demo.go(0, { reset: true });
+    assert.strictEqual(store.list().length, 4, 'starting over brings back the four orchestrators');
+    assert.ok(!demo.snapshot().agents.some((a) => a.pane_id === back.boss.pane_id));
+  } finally {
+    store.dispose();
+  }
+});
+
+test('the demo refuses a scratch folder that holds something else', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-busy-'));
+  fs.writeFileSync(path.join(dir, 'precious.txt'), 'keep me');
+  assert.throws(() => execFileSync(process.execPath, ['-e', 'require("./demo")'], { cwd: path.join(__dirname, '..'), env: { ...process.env, OFFICE_DEMO_DATA: dir }, stdio: 'pipe' }));
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'precious.txt'), 'utf8'), 'keep me');
+});

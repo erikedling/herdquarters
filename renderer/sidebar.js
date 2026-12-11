@@ -250,6 +250,8 @@
   window.officeSidebar = {
     render,
     refresh: () => render(lastFloors),
+    // The demo opens PRs between beats; the cache would hide them for minutes.
+    forgetPullRequests: () => { prs.clear(); render(lastFloors); },
     setVisible: (on) => { if ($side) $side.hidden = !on; },
   };
 })();
