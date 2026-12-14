@@ -67,6 +67,14 @@ test('full window sets term-full, and switching back to split clears it', () => 
   assert.ok(!classes.has('term-full'));
 });
 
+test('the header toggle is synced on load and on every layout change', () => {
+  let calls = 0;
+  const { settings } = load({ termLayout: 'full' }, {}, { officeLayoutToggle: { sync: () => calls++ } });
+  assert.strictEqual(calls, 1);
+  settings.set({ termLayout: 'split' });
+  assert.strictEqual(calls, 2);
+});
+
 test('the panel width follows the setting', () => {
   const { settings, vars } = load({ panelWidth: 60 });
   assert.strictEqual(vars['--panel-width'], '60%');

@@ -419,7 +419,8 @@ the desk to wave. A sign on the floor in front of a Claude agent's desk
 names its model and effort ("Opus · high"), read from the newest reply in
 its Claude Code transcript.
 A desk's terminal opens beside the office (split view) or takes the whole
-window, as set in settings; **⤢** in the terminal header switches on the spot.
+window, as set in settings. The two-way toggle in the terminal header (split | full,
+the current one lit; arrow keys move it) switches on the spot.
 In split view, drag the divider between the office and the terminal to resize
 them; double-click it to reset. Close the terminal to get back to the office.
 
@@ -521,8 +522,8 @@ split panel beside the office (the default) or takes the full window, the
 split panel width, the workspace sidebar, the model and effort signs under
 the desks, the editor command for "Open in editor", the alert sound, plan usage (what it shows and how often it checks), updates (Ask or Automatic, see
 [the Dock app](#the-dock-app-and-updates)), and the two orchestrator options above (boss
-instructions and QA review). The ⤢ button in the terminal header toggles split
-and full on the spot. Dragging the divider between the office and the split
+instructions and QA review). The split | full toggle in the terminal header
+switches on the spot. Dragging the divider between the office and the split
 terminal sets the same panel width (the slider follows); double-click it to
 go back to 46%. Settings are stored in
 the app's local storage.

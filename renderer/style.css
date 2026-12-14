@@ -183,6 +183,15 @@ body.panel-resizing .term-host, body.panel-resizing .building { pointer-events: 
   width: 26px; height: 26px; cursor: pointer; font: inherit;
 }
 .termpanel-btn:hover { color: var(--text); border-color: var(--muted); }
+/* The split / full toggle (layout-toggle.js): 26px tall like .termpanel-btn, so the header keeps its height. */
+.termpanel-toggle { display: inline-flex; height: 26px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.termpanel-toggle button { display: grid; place-items: center; width: 30px; padding: 0; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.termpanel-toggle button + button { border-left: 1px solid var(--line); }
+.termpanel-toggle button:hover { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
+/* The panel color, not white: it stays readable on the light accents of the dark themes (test/layout-toggle.test.js). */
+.termpanel-toggle button[aria-checked="true"] { background: var(--accent); color: var(--panel); }
+/* Focus always lands on the lit segment (roving tabindex), so the ring is drawn in its icon color. */
+.termpanel-toggle button:focus-visible { outline: 2px solid var(--panel); outline-offset: -4px; }
 /* content-box: FitAddon reads the computed width, which under border-box would include the padding and give too many columns. */
 .term-host { flex: 1; min-height: 0; padding: 6px 8px; box-sizing: content-box; }
 .term-host .xterm { height: 100%; }

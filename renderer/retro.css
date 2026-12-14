@@ -45,6 +45,9 @@
 :root[data-style] .chat { background: var(--panel); }
 :root[data-style] .msg.bot { background: color-mix(in srgb, var(--panel), var(--text) 6%); }
 :root[data-style] :is(input[type=text], input[type=time], input[type=datetime-local], textarea, select) { border-width: var(--r-bw) !important; border-color: var(--r-line) !important; }
+:root[data-style] .termpanel-toggle { border: var(--r-bw) solid var(--r-line); }
+/* The thicker border leaves a shorter segment: a ring 4px in would touch the icon. */
+:root[data-style] .termpanel-toggle button:focus-visible { outline-offset: -3px; }
 :root[data-style] .alertbar { border-top: var(--r-bw) solid var(--r-line); border-bottom: var(--r-bw) solid var(--r-line); }
 
 /* ================= Workshop: wood, cork and paper ================= */
@@ -63,6 +66,8 @@
 :root[data-style="workshop"] .statusbar { border-top: 0; box-shadow: inset 0 -3px 0 var(--plank-lo); background-position: 0 -40px, 0 0; }
 :root[data-style="workshop"] :is(.reception-title, .statusbar, .statusbar .conn, .legend, .usage, .usage-prov b, .termpanel-sub, .termpanel-title) { color: var(--plank-ink); }
 :root[data-style="workshop"] .termpanel-btn { color: var(--plank-ink); border-color: var(--plank-ink); }
+:root[data-style="workshop"] :is(.termpanel-toggle, .termpanel-toggle button + button) { border-color: var(--plank-ink); }
+:root[data-style="workshop"] .termpanel-toggle button:not([aria-checked="true"]) { color: var(--plank-ink); }
 :root[data-style="workshop"] .tab.add { color: var(--plank-ink); border-color: #d8c3a0; }
 :root[data-style="workshop"] .sidebar { background: #efe0bf; border-right: 4px solid var(--plank-wood); }
 :root[data-style="workshop"] body.layout-office .building, :root[data-style="workshop"] .corkboard-wall {
@@ -146,6 +151,8 @@
 :root[data-style="workstation"] :is(.tab, .btn, .ticket, .pxbtn, .termpanel-btn):active,
 :root[data-style="workstation"] :is(.tab.active, .pxbtn.on) { transform: none; box-shadow: inset 2px 2px 0 var(--bevel-lo), inset -2px -2px 0 var(--bevel-hi); }
 :root[data-style="workstation"] .ticket { border-left-width: 6px; }
+:root[data-style="workstation"] .termpanel-toggle button { box-shadow: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo); background: var(--bg-2); }
+:root[data-style="workstation"] .termpanel-toggle button[aria-checked="true"] { box-shadow: inset 2px 2px 0 #1a1a1a, inset -1px -1px 0 var(--bevel-hi); background: var(--accent); }
 /* windows get a pinstriped title bar */
 :root[data-style="workstation"] :is(.chat, .settings-card, .modal-card, .note-pop) { box-shadow: 3px 3px 0 #1a1a1a; border-width: 2px; }
 :root[data-style="workstation"] .chat-head { background: repeating-linear-gradient(180deg, #1a1a1a 0 1px, var(--panel) 1px 3px); border-bottom: 2px solid #1a1a1a; }

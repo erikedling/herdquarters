@@ -26,6 +26,7 @@
     syncLocation();
     window.officeBird?.setSpecies?.(settings.pipiSpecies);
     window.officeTerminal?.layoutChanged?.();
+    window.officeLayoutToggle?.sync();
     window.officeRerender?.();
     window.officeUsageView?.setShow?.(usageShow());
     syncAssistantName();

@@ -232,7 +232,10 @@
           <div id="term-title" class="termpanel-title">—</div>
           <div id="term-sub" class="termpanel-sub">—</div>
         </div>
-        <button id="term-layout" class="termpanel-btn" title="Toggle split / full window">⤢</button>
+        <div id="term-layout" class="termpanel-toggle" role="radiogroup" aria-label="Terminal layout">
+          <button type="button" role="radio" data-layout="split" aria-label="Split view" aria-checked="true"><svg viewBox="0 0 16 12" width="16" height="12" shape-rendering="crispEdges" aria-hidden="true"><rect x=".5" y=".5" width="15" height="11" fill="none" stroke="currentColor"/><rect x="9" y="2" width="5" height="8" fill="currentColor"/></svg></button>
+          <button type="button" role="radio" data-layout="full" aria-label="Full window" aria-checked="false" tabindex="-1"><svg viewBox="0 0 16 12" width="16" height="12" shape-rendering="crispEdges" aria-hidden="true"><rect x=".5" y=".5" width="15" height="11" fill="none" stroke="currentColor"/><rect x="2" y="2" width="12" height="8" fill="currentColor"/></svg></button>
+        </div>
         <button id="term-close" class="termpanel-btn" title="Close (Cmd+W)">✕</button>
       </div>
       <div id="term-host" class="term-host"></div>
@@ -337,6 +340,7 @@
   <script src="paste-paths.js"></script>
   <script src="panel-drag.js"></script>
   <script src="terminal.js"></script>
+  <script src="layout-toggle.js"></script>
   <script src="sidebar-drag.js"></script>
   <script src="sidebar.js"></script>
   <script src="alerts.js"></script>
