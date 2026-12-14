@@ -271,6 +271,21 @@ Found it: the cache key is only the postcode. Postcodes that moved to a new zone
   };
 }
 
+// The first-entered times after entering beat i at now. Earlier beats that
+// were skipped get a time too, spread between the last earlier beat that has
+// one and now (or BEAT_GAP apart when none has), so times never run backwards.
+function stampBeats(firstAt, i, now) {
+  const out = { ...firstAt };
+  if (out[BEATS[i].id] !== undefined) return out;
+  out[BEATS[i].id] = now;
+  let j = i - 1;
+  while (j >= 0 && out[BEATS[j].id] === undefined) j--;
+  for (let k = j + 1; k < i; k++) {
+    out[BEATS[k].id] = j >= 0 ? Math.round(out[BEATS[j].id] + (now - out[BEATS[j].id]) * (k - j) / (i - j)) : now - (i - k) * BEAT_GAP;
+  }
+  return out;
+}
+
 // Every file any beat writes, so moving to a beat can delete the ones it does not have.
 function allFiles(opts) {
   const out = new Set();
@@ -278,4 +293,4 @@ function allFiles(opts) {
   return out;
 }
 
-module.exports = { BEATS, indexOf, clampBeat, nextBeat, prevBeat, parseBeat, keyAction, sceneAt, allFiles, BEAT_GAP };
+module.exports = { BEATS, indexOf, clampBeat, nextBeat, prevBeat, parseBeat, keyAction, sceneAt, stampBeats, allFiles, BEAT_GAP };

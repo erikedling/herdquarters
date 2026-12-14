@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createWorld, personaFor } = require('./world');
-const { BEATS, sceneAt, allFiles, nextBeat, prevBeat, parseBeat, keyAction, clampBeat } = require('./timeline');
+const { BEATS, sceneAt, stampBeats, allFiles, nextBeat, prevBeat, parseBeat, keyAction, clampBeat } = require('./timeline');
 const { screen, plain } = require('./screens');
 const { seed, seedNotes, MARKER, MERGE_NOTE } = require('./seed');
 const { setFrontmatter } = require('../orchestrators');
@@ -343,7 +343,7 @@ function go(i) {
   const back = clampBeat(i) < state.i;
   state.i = clampBeat(i);
   state.enteredAt = Date.now();
-  state.firstAt[BEATS[state.i].id] ??= state.enteredAt;
+  state.firstAt = stampBeats(state.firstAt, state.i, state.enteredAt);
   const sc = scene();
   // The office takes working → idle for a finish and waves; going back a beat
   // is not one, so those agents pass through "unknown" first.
@@ -369,7 +369,14 @@ function go(i) {
 // Start over is a fresh run: new data, and the window reloaded with empty
 // storage, since the renderer remembers done tickets, played chimes and
 // PiPi's visits. The blank page in between keeps it from writing meanwhile.
+// A double tap runs it once: a second blank page would abort the first's load.
+let restarting = false;
 async function startOver() {
+  if (restarting) return;
+  restarting = true;
+  try { await startOverNow(); } finally { restarting = false; }
+}
+async function startOverNow() {
   state.i = 0;
   resetData();
   owned = null;
@@ -444,7 +451,7 @@ function install(h) {
     event.preventDefault();
     if (act === 'next') go(nextBeat(state.i));
     else if (act === 'prev') go(prevBeat(state.i));
-    else if (act === 'start') startOver();
+    else if (act === 'start') startOver().catch((err) => console.warn(`[demo] start over: ${err.message}`));
     else { state.showIndicator = !state.showIndicator; indicator(); }
   });
   if (env.OFFICE_DEMO_MUTED) win.webContents.setAudioMuted(true);

@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { BEATS, indexOf, nextBeat, prevBeat, parseBeat, keyAction, sceneAt, allFiles } = require('../demo/timeline');
+const { BEATS, indexOf, nextBeat, prevBeat, parseBeat, keyAction, sceneAt, stampBeats, allFiles } = require('../demo/timeline');
 const { screen, strip, SCRIPTS } = require('../demo/screens');
 const { createWorld, personaFor } = require('../demo/world');
 const { parseBoard, readInbox } = require('../orchestrators');
@@ -61,6 +61,26 @@ test('times on screen stay put while the presenter steps back and forth', () => 
   assert.strictEqual(title('alert', T0 + 700_000), title('alert', T0 + 7_200_000), 'coming back later');
   const updated = (id, enteredAt) => sceneAt(indexOf(id), { enteredAt, persona, at }).files['checkout-cache/BOARD.md'].match(/^Updated: (.*)$/m)[1];
   assert.strictEqual(updated('investigate', T0 + 800_000), updated('qa-review', T0 + 2_000_000), 'a board keeps the time it last changed');
+});
+
+test('skipped beats get times that never run backwards', () => {
+  const ordered = (at) => BEATS.map((b) => at[b.id]).filter((x) => x !== undefined).every((x, k, a) => !k || a[k - 1] <= x);
+  // Started with --beat 7, then stepped back: beat 6 already has a time before beat 7's.
+  let at = stampBeats({}, indexOf('alert'), T0);
+  assert.ok(at.deploy < at.alert && at.morning < at.deploy && ordered(at));
+  const deploy = at.deploy;
+  at = stampBeats(at, indexOf('deploy'), T0 + 60_000);
+  assert.strictEqual(at.deploy, deploy, 'going back keeps the time');
+  // Beat 1, then straight to the end: the skipped beats sit between the two.
+  at = stampBeats(stampBeats({}, 0, T0), BEATS.length - 1, T0 + 120_000);
+  assert.ok(ordered(at) && at.morning === T0 && at.wrap === T0 + 120_000);
+  // What the banner shows: the alert opens after the deploy it names.
+  const started = stampBeats({}, indexOf('alert'), T0);
+  const files = sceneAt(indexOf('alert'), { enteredAt: T0, persona, at: started }).files;
+  const alert = files[Object.keys(files).find((f) => f.includes('/alerts/'))];
+  const hhmm = (ms) => new Date(ms).toTimeString().slice(0, 5);
+  assert.ok(alert.includes(`since the ${hhmm(started.deploy)} deploy`));
+  assert.ok(started.deploy < Date.parse(alert.match(/^opened: (.*)$/m)[1]) + 1000);
 });
 
 test('every beat sets every scripted agent, and every file any beat writes is listed for cleanup', () => {
@@ -179,7 +199,7 @@ test('demo controller: seeds the scratch folder, writes a beat, and Restore work
       webContents: {
         on: (ev, fn) => { listeners[ev] = fn; }, executeJavaScript: async () => {}, setAudioMuted() {}, sendInputEvent() {},
         getURL: () => 'file:///demo/renderer/index.html',
-        loadURL: async (url) => { calls.push(['load', url]); },
+        loadURL: async (url) => { calls.push(['load', url]); await new Promise((r) => setTimeout(r, 10)); },
         session: { clearStorageData: async (o) => { calls.push(['clear', o.storages.join()]); } },
       },
     };
@@ -192,8 +212,11 @@ test('demo controller: seeds the scratch folder, writes a beat, and Restore work
     listeners['did-finish-load']();
     demo.go(indexOf('wrap'));
     let prevented = false;
-    listeners['before-input-event']({ preventDefault: () => { prevented = true; } }, { type: 'keyDown', key: ')', code: 'Digit0', meta: true, shift: true, alt: false, control: false });
-    await new Promise((r) => setTimeout(r, 50));
+    const startKey = { type: 'keyDown', key: ')', code: 'Digit0', meta: true, shift: true, alt: false, control: false };
+    // A nervous double tap: one reload, not two racing each other.
+    listeners['before-input-event']({ preventDefault: () => { prevented = true; } }, startKey);
+    listeners['before-input-event']({ preventDefault() {} }, startKey);
+    await new Promise((r) => setTimeout(r, 100));
     assert.ok(prevented);
     assert.match(calls[0][1], /^data:text\/html,/);
     assert.deepStrictEqual(calls.slice(1), [['clear', 'localstorage'], ['load', 'file:///demo/renderer/index.html']]);
