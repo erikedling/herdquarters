@@ -41,20 +41,24 @@ hotkeys. The demo keys only work while the demo window has focus.
 |---|---|
 | **Cmd+Shift+→** or **PageDown** | Next beat (a presenter clicker sends PageDown) |
 | **Cmd+Shift+←** or **PageUp** | Previous beat |
-| **Cmd+Shift+0** | Start over: fresh data, beat 1 (the same as running the script again) |
+| **Cmd+Shift+0** | Start over: fresh data and the window reloaded with nothing remembered, beat 1. The same as running the script again; press it after a rehearsal |
 | **Cmd+Shift+B** | Show or hide the beat indicator (a small "3/16 · …" at the top right) |
 
 You can jump around freely. Each beat is the whole office as it is at that
 point, worked out from the beat alone, so going back or skipping ahead gives
 the same picture as getting there step by step. Things you do in between are
 kept until you start over: a dismissed alert, a seen Slack ticket, notes and
-restored orchestrators.
+restored orchestrators. Times on screen are fixed the first time you reach a
+beat, so they don't move while you step back and forth.
+
+Going back doesn't replay sounds (the alert chime plays once per run) and
+doesn't take away done tickets that already showed. Use Start over for a clean run.
 
 Remote control from a terminal (one line per command):
 `echo next >> "$TMPDIR/herdquarters-demo/control"`. Commands: `next`, `prev`,
 `start`, `beat N`, `tab <slug|office>`, `open <pane>`, `close`, `chat`,
 `slack <slug>`, `archived`, `escape`, `say <text>` (to PiPi), `type <text>` (into the open terminal, then Enter),
-`press <key> [shift meta …]`, `wait <ms>`,
+`press <key> [shift meta …]`, `probe` (logs reception, the alert banner and chimes made), `wait <ms>`,
 `shot <file.png>`.
 
 ## What you can click
@@ -130,9 +134,14 @@ and a few shells.
     suggestions for QA and watching the deploy. The Next.js upgrade on the
     Office tab finishes and waves. PiPi's reminder fires: "Merge the EKO-412 PRs".
 
-Good to know: PiPi flies to a tab that has something waiting on you and says
-so for 45 s, as it does in the real office. Bosses that finish a turn wave
-for a moment like any agent.
+Good to know:
+- PiPi flies to a tab that has something waiting on you and says so for 45 s,
+  as it does in the real office. The bubble can cover the alert banner meanwhile.
+- Bosses that finish a turn wave for a moment like any agent.
+- At beats 15 and 16 the "Recovered: …" notice sits in the top bar for 12 s
+  and squeezes the tabs into two rows, hiding Search ranking and **+** until it goes.
+- The morning brief shows on any day, weekends included, so you can rehearse
+  whenever you like.
 
 ## Not in the demo
 

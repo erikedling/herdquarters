@@ -11,13 +11,13 @@ function personaFor(name = 'Fredrik') {
 
 const REPOS = ['shop-web', 'orders-api', 'mobile-app', 'search-service', 'infra', 'design-system'];
 
-// The four running orchestrators. kind is the agent they run; workers are
+// The four running orchestrators, in tab order (by createdHoursAgo). kind is the agent they run; workers are
 // [repo, variant] pairs (variant: the --a/--b suffix of a second checkout).
 const ORCHS = [
-  { slug: 'express-delivery', name: 'EKO-412 Express delivery', ticket: 'eko-412-express-delivery', color: '#f2c531', kind: 'claude', created: '2026-12-15T08:41:00Z', repos: ['orders-api', 'shop-web'], workers: [['orders-api'], ['shop-web']] },
-  { slug: 'gift-cards', name: 'EKO-398 Gift cards', ticket: 'eko-398-gift-cards', color: '#ff7ab6', kind: 'pi', created: '2026-12-14T09:12:00Z', repos: ['orders-api', 'mobile-app'], workers: [['orders-api'], ['mobile-app']] },
-  { slug: 'checkout-cache', name: 'EKO-405 Checkout cache', ticket: 'eko-405-checkout-cache', color: '#2bb3a3', kind: 'claude', created: '2026-12-15T13:20:00Z', repos: ['orders-api'], workers: [['orders-api']] },
-  { slug: 'search-ranking', name: 'EKO-377 Search ranking', ticket: 'eko-377-search-ranking', color: '#8a5cf6', kind: 'codex', created: '2026-12-16T07:55:00Z', repos: ['search-service'], workers: [['search-service', 'a'], ['search-service', 'b']] },
+  { slug: 'express-delivery', name: 'EKO-412 Express delivery', ticket: 'eko-412-express-delivery', color: '#f2c531', kind: 'claude', createdHoursAgo: 26, repos: ['orders-api', 'shop-web'], workers: [['orders-api'], ['shop-web']] },
+  { slug: 'gift-cards', name: 'EKO-398 Gift cards', ticket: 'eko-398-gift-cards', color: '#ff7ab6', kind: 'pi', createdHoursAgo: 50, repos: ['orders-api', 'mobile-app'], workers: [['orders-api'], ['mobile-app']] },
+  { slug: 'checkout-cache', name: 'EKO-405 Checkout cache', ticket: 'eko-405-checkout-cache', color: '#2bb3a3', kind: 'claude', createdHoursAgo: 21, repos: ['orders-api'], workers: [['orders-api']] },
+  { slug: 'search-ranking', name: 'EKO-377 Search ranking', ticket: 'eko-377-search-ranking', color: '#8a5cf6', kind: 'codex', createdHoursAgo: 4, repos: ['search-service'], workers: [['search-service', 'a'], ['search-service', 'b']] },
 ];
 
 function createWorld({ persona = personaFor(), orchDir }) {

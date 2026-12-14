@@ -51,6 +51,18 @@ test('a scene depends only on its beat and times, so any order gives the same of
   assert.deepStrictEqual(forward, backward);
 });
 
+test('times on screen stay put while the presenter steps back and forth', () => {
+  const at = { morning: T0, deploy: T0 + 600_000, alert: T0 + 700_000, investigate: T0 + 800_000 };
+  const title = (id, enteredAt) => {
+    const files = sceneAt(indexOf(id), { enteredAt, persona, at }).files;
+    return files[Object.keys(files).find((f) => f.includes('/alerts/'))].match(/^title: (.*)$/m)[1];
+  };
+  assert.strictEqual(title('alert', T0 + 700_000), title('wrap', T0 + 3_600_000));
+  assert.strictEqual(title('alert', T0 + 700_000), title('alert', T0 + 7_200_000), 'coming back later');
+  const updated = (id, enteredAt) => sceneAt(indexOf(id), { enteredAt, persona, at }).files['checkout-cache/BOARD.md'].match(/^Updated: (.*)$/m)[1];
+  assert.strictEqual(updated('investigate', T0 + 800_000), updated('qa-review', T0 + 2_000_000), 'a board keeps the time it last changed');
+});
+
 test('every beat sets every scripted agent, and every file any beat writes is listed for cleanup', () => {
   const world = createWorld({ persona, orchDir: '/tmp/demo-orchs' });
   const owned = allFiles(opts);
@@ -155,9 +167,39 @@ test('demo controller: seeds the scratch folder, writes a beat, and Restore work
     assert.ok(!fs.existsSync(path.join(os.homedir(), '.claude.json')) || !fs.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf8').includes(data), 'folder trust went to the scratch config');
     assert.ok(fs.readFileSync(path.join(data, 'claude.json'), 'utf8').includes(back.folder));
 
-    demo.go(0, { reset: true });
+    await demo.startOver();
     assert.strictEqual(store.list().length, 4, 'starting over brings back the four orchestrators');
     assert.ok(!demo.snapshot().agents.some((a) => a.pane_id === back.boss.pane_id));
+
+    // In the window: Cmd+Shift+0 blanks the page, empties its storage and loads the office again.
+    const calls = [];
+    const listeners = {};
+    const win = {
+      isDestroyed: () => false, setSize() {}, center() {}, setFullScreen() {},
+      webContents: {
+        on: (ev, fn) => { listeners[ev] = fn; }, executeJavaScript: async () => {}, setAudioMuted() {}, sendInputEvent() {},
+        getURL: () => 'file:///demo/renderer/index.html',
+        loadURL: async (url) => { calls.push(['load', url]); },
+        session: { clearStorageData: async (o) => { calls.push(['clear', o.storages.join()]); } },
+      },
+    };
+    const { NotesStore } = require('../notes');
+    const notes = new NotesStore({ dir: demo.notesDir() });
+    demo.install({
+      ipcMain: { handle() {}, removeHandler() {} }, win, refresh() {}, store: () => store, notes: () => notes,
+      usage: () => null, sendAssistant() {}, sendNotes() {}, toRenderer() {},
+    });
+    listeners['did-finish-load']();
+    demo.go(indexOf('wrap'));
+    let prevented = false;
+    listeners['before-input-event']({ preventDefault: () => { prevented = true; } }, { type: 'keyDown', key: ')', code: 'Digit0', meta: true, shift: true, alt: false, control: false });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(prevented);
+    assert.match(calls[0][1], /^data:text\/html,/);
+    assert.deepStrictEqual(calls.slice(1), [['clear', 'localstorage'], ['load', 'file:///demo/renderer/index.html']]);
+    assert.strictEqual(demo.state.i, 0);
+    assert.deepStrictEqual(Object.keys(demo.state.firstAt), [], 'shown times start again too');
+    assert.ok(notes.list().some((n) => n.title === 'Merge the EKO-412 PRs'), 'the corkboard is seeded again');
   } finally {
     store.dispose();
   }

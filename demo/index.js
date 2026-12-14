@@ -11,7 +11,6 @@ const { BEATS, sceneAt, allFiles, nextBeat, prevBeat, parseBeat, keyAction, clam
 const { screen, plain } = require('./screens');
 const { seed, seedNotes, MARKER, MERGE_NOTE } = require('./seed');
 const { setFrontmatter } = require('../orchestrators');
-const { workday } = require('../assistant');
 
 const env = process.env;
 const persona = personaFor(env.OFFICE_DEMO_NAME);
@@ -22,6 +21,7 @@ const world = createWorld({ persona, orchDir });
 const state = {
   i: parseBeat(env.OFFICE_DEMO_BEAT),
   enteredAt: Date.now(),
+  firstAt: {},           // beat id -> when it was first entered, until Start over
   focused: null,
   morningSeen: false,
   seq: 1000,
@@ -39,7 +39,7 @@ const state = {
 let hooks = null; // from install(): main's refresh, store, notes, usage, renderer access
 let owned = null;
 
-const scene = (now = Date.now()) => sceneAt(state.i, { enteredAt: state.enteredAt, now, persona });
+const scene = (now = Date.now()) => sceneAt(state.i, { enteredAt: state.enteredAt, now, persona, at: state.firstAt });
 
 // ---- data on disk ----
 
@@ -75,7 +75,7 @@ function resetData() {
   // Emptied rather than removed: the notes store watches the folder itself.
   fs.mkdirSync(notesDir(), { recursive: true });
   for (const n of fs.readdirSync(notesDir())) fs.rmSync(path.join(notesDir(), n), { recursive: true, force: true });
-  Object.assign(state, { focused: null, morningSeen: false, closed: new Set(), extra: [], typed: new Map(), input: new Map(), busyUntil: new Map(), quiet: new Set(), chat: [], last: new Map() });
+  Object.assign(state, { firstAt: {}, focused: null, morningSeen: false, closed: new Set(), extra: [], typed: new Map(), input: new Map(), busyUntil: new Map(), quiet: new Set(), chat: [], last: new Map() });
 }
 
 const notesDir = () => path.join(dataDir, 'notes');
@@ -140,7 +140,7 @@ function paneInfo(paneId) {
   const kind = a?.agent || extra?.agent?.agent || null;
   return {
     role: a?.role || (extra?.agent ? 'restored/boss' : null), kind, label: p.label || null, cwd: shownPath(p.cwd), model: a?.model || null, status,
-    i: state.i, enteredAt: state.enteredAt, persona, typed: state.typed.get(paneId) || [], input: state.input.get(paneId) || '',
+    i: state.i, enteredAt: state.enteredAt, at: state.firstAt, persona, typed: state.typed.get(paneId) || [], input: state.input.get(paneId) || '',
   };
 }
 
@@ -232,8 +232,8 @@ const terminals = (send) => (streams = new Streams(send));
 const worktrees = () => world.worktrees;
 
 function assistant(config = {}, due = []) {
-  const now = Date.now();
-  const work = workday(config, now);
+  // Every day is a workday in the demo, so a weekend rehearsal still gets the morning brief.
+  const work = true;
   return {
     enabled: true, workday: work, running: true, busy: !!state.chatBusy, dreaming: false,
     morning: scene().assistant.morning && !state.morningSeen && work,
@@ -338,21 +338,12 @@ function applyReminder(sc) {
   else if (note.due !== state.mergeDue) notes.update(note.file, { due: state.mergeDue });
 }
 
-function go(i, { reset = false } = {}) {
+function go(i) {
   const before = scene();
   const back = clampBeat(i) < state.i;
   state.i = clampBeat(i);
   state.enteredAt = Date.now();
-  if (reset) {
-    resetData();
-    owned = null;
-    state.mergeDue = null;
-    const notes = hooks?.notes?.();
-    if (notes) { notes.prepare(); seedNotes(notes); }
-    const store = hooks?.store?.();
-    if (store) for (const o of world.orchestrators) { store.unwatch(o.slug); store.watch(o.slug); }
-    hooks?.toRenderer('assistant-chat', { type: 'history', chat: assistantChat() });
-  }
+  state.firstAt[BEATS[state.i].id] ??= state.enteredAt;
   const sc = scene();
   // The office takes working → idle for a finish and waves; going back a beat
   // is not one, so those agents pass through "unknown" first.
@@ -374,6 +365,30 @@ function go(i, { reset = false } = {}) {
   clearTimeout(state.settle);
   state.settle = setTimeout(() => hooks.refresh(), 9000);
 }
+
+// Start over is a fresh run: new data, and the window reloaded with empty
+// storage, since the renderer remembers done tickets, played chimes and
+// PiPi's visits. The blank page in between keeps it from writing meanwhile.
+async function startOver() {
+  state.i = 0;
+  resetData();
+  owned = null;
+  state.mergeDue = null;
+  const notes = hooks?.notes?.();
+  if (notes) { notes.prepare(); seedNotes(notes); }
+  const store = hooks?.store?.();
+  if (store) for (const o of world.orchestrators) { store.unwatch(o.slug); store.watch(o.slug); }
+  streams?.closeAll();
+  const win = hooks?.win;
+  if (!win || win.isDestroyed()) return go(0);
+  console.log('[demo] start over: clearing the window and reloading');
+  const home = homeURL || win.webContents.getURL();
+  await win.webContents.loadURL(BLANK);
+  await win.webContents.session.clearStorageData({ storages: ['localstorage'] });
+  await win.webContents.loadURL(home);
+}
+let homeURL = null;
+const BLANK = `data:text/html,${encodeURIComponent('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">')}`;
 
 function indicator() {
   const b = BEATS[state.i];
@@ -429,15 +444,21 @@ function install(h) {
     event.preventDefault();
     if (act === 'next') go(nextBeat(state.i));
     else if (act === 'prev') go(prevBeat(state.i));
-    else if (act === 'start') go(0, { reset: true });
+    else if (act === 'start') startOver();
     else { state.showIndicator = !state.showIndicator; indicator(); }
   });
   if (env.OFFICE_DEMO_MUTED) win.webContents.setAudioMuted(true);
   const size = String(env.OFFICE_DEMO_SIZE || '').match(/^(\d+)x(\d+)$/);
   if (size) { win.setSize(Number(size[1]), Number(size[2])); win.center(); }
   if (env.OFFICE_DEMO_FULLSCREEN) win.setFullScreen(true);
-  win.setTitle(`${win.getTitle()} demo`);
-  win.webContents.on('did-finish-load', () => { go(state.i); setTimeout(indicator, 500); });
+  // The blank page Start over passes through is not the office.
+  win.webContents.on('did-finish-load', () => {
+    const url = win.webContents.getURL();
+    if (!url.startsWith('file:')) return;
+    homeURL = url;
+    go(state.i);
+    setTimeout(indicator, 500);
+  });
 
   if (env.OFFICE_DEMO_CONTROL) control(env.OFFICE_DEMO_CONTROL, win);
   const auto = Number(env.OFFICE_DEMO_AUTOPLAY);
@@ -455,12 +476,20 @@ function control(file, win) {
     const arg = rest.join(' ');
     if (cmd === 'next') go(nextBeat(state.i));
     else if (cmd === 'prev') go(prevBeat(state.i));
-    else if (cmd === 'start') go(0, { reset: true });
+    else if (cmd === 'start') await startOver();
     else if (cmd === 'beat') go(parseBeat(arg));
     else if (cmd === 'tab') hooks.exec(`window.officeTabs?.setActive(${JSON.stringify(arg || 'office')})`);
     else if (cmd === 'open') hooks.exec(`openDesk(${JSON.stringify(arg)})`);
     else if (cmd === 'close') hooks.exec('window.officeTerminal?.close()');
     else if (cmd === 'chat') hooks.exec('window.officeAssistant?.openChat()');
+    else if (cmd === 'probe') {
+      // Counts the oscillators the chimes make, which still run with the sound muted.
+      const r = await win.webContents.executeJavaScript(`(() => {
+        if (!window.__demoSounds) { window.__demoSounds = 0; const make = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { window.__demoSounds++; return make.apply(this, arguments); }; }
+        return JSON.stringify({ reception: (document.getElementById('reception')?.innerText || '').replace(/\\s+/g, ' ').slice(0, 200), alertBanner: !document.getElementById('alertbar')?.hidden, oscillators: window.__demoSounds });
+      })()`);
+      console.log(`[demo] probe beat ${state.i + 1}: ${r}`);
+    }
     else if (cmd === 'say') { hooks.toRenderer('assistant-chat', { type: 'history', chat: [...assistantChat(), { role: 'user', text: arg, at: Date.now() }] }); await chatSend(arg); }
     else if (cmd === 'slack') hooks.exec(`window.officeSlack?.open(${JSON.stringify(arg)})`);
     else if (cmd === 'archived') hooks.exec('window.officeTabs?.archivedDialog()');
@@ -471,7 +500,12 @@ function control(file, win) {
       win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
       win.webContents.sendInputEvent({ type: 'char', keyCode: 'Return' });
     } else if (cmd === 'wait') await sleep(Number(arg) || 1000);
-    else if (cmd === 'shot' && arg) fs.writeFileSync(arg, (await win.webContents.capturePage()).toPNG());
+    else if (cmd === 'shot' && arg) {
+      // Right after a reload the compositor can refuse a capture for a moment.
+      for (let n = 0; ; n++) {
+        try { fs.writeFileSync(arg, (await win.webContents.capturePage()).toPNG()); break; } catch (err) { if (n === 4) throw err; await sleep(500); }
+      }
+    }
     else if (cmd) console.warn(`[demo] unknown control command: ${line}`);
   };
   setInterval(() => {
@@ -494,5 +528,5 @@ module.exports = {
   // the demo's own
   client, terminals, install, orchestratorsDir: () => orchDir, notesDir,
   storeOptions: () => ({ claudeConfig: path.join(dataDir, 'claude.json'), claudeProjects: path.join(dataDir, 'claude-projects'), piTrust: path.join(dataDir, 'pi-trust.json'), piSessions: path.join(dataDir, 'pi-sessions') }),
-  go, state, dataDir, world,
+  go, startOver, state, dataDir, world,
 };

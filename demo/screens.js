@@ -399,7 +399,7 @@ function screen(info) {
   const i = info.i;
   const at = (id) => i >= indexOf(id);
   const now_ = (id) => i === indexOf(id);
-  const t = (id) => info.enteredAt - (i - indexOf(id)) * BEAT_GAP;
+  const t = (id) => info.at?.[id] ?? info.enteredAt - (i - indexOf(id)) * BEAT_GAP;
   const script = (SCRIPTS[info.role] || FRESH)({ at, now_, t, u, status: info.status, cwd });
   const draw = DRAW[kind] || drawClaude;
   const groups = [];

@@ -77,20 +77,27 @@ function board(title, updated, { tasks = [], blockers = [], questions = [], next
 
 // i: the beat; enteredAt: when the presenter got to it; now: the snapshot's
 // time (a few things change seconds after a beat starts, like a boss that
-// works briefly and goes quiet again); persona: { name, handle }.
+// works briefly and goes quiet again); persona: { name, handle }; at: when
+// each beat was first entered ({ id: ms }), so times on screen stay put while
+// the presenter steps back and forth. Beats not entered yet are estimated.
 // Returns { agents: { role: { status, present, context } }, files: { path: text },
 // prs: { role: pr }, usage, assistant, reminderDue }. File paths are relative
 // to the orchestrators folder.
-function sceneAt(i, { enteredAt, now = enteredAt, persona }) {
+function sceneAt(i, { enteredAt, now = enteredAt, persona, at: firstAt = {} }) {
   i = clampBeat(i);
   const at = (id) => i >= indexOf(id);
   const only = (from, until) => at(from) && !at(until);
   const now_ = (id) => i === indexOf(id);
   // When an earlier beat happened, counted back from this one.
-  const t = (id) => enteredAt - (i - indexOf(id)) * BEAT_GAP;
+  const t = (id) => firstAt[id] ?? enteredAt - (i - indexOf(id)) * BEAT_GAP;
   const elapsed = now - enteredAt;
   // Busy for a few seconds after this beat starts, then quiet.
   const burst = (id, secs = 6) => now_(id) && elapsed < secs * 1000;
+  // A board's "Updated:": the last of its beats so far, else minutes before the morning.
+  const updated = (minsBefore, ...ids) => {
+    const last = ids.filter((id) => at(id)).pop();
+    return hhmm(last ? t(last) : t('morning') - minsBefore * MIN);
+  };
   const u = persona;
   const agents = {};
   const files = {};
@@ -107,7 +114,7 @@ function sceneAt(i, { enteredAt, now = enteredAt, persona }) {
     set(`${s}/shop-web`, only('permission', 'answers') ? 'blocked' : at('wrap') ? 'idle' : 'working', ctx(31 + 3 * i));
     set(`${s}/slack`, burst('slack', 5) || burst('answers', 4) ? 'working' : 'idle', ctx(9));
     const fee = `Express fee: a flat 49 kr, or free over 600 kr like standard delivery? The design shows both. (@${web})`;
-    files[`${s}/BOARD.md`] = board('EKO-412 Express delivery', hhmm(t(i >= indexOf('api-done') ? BEATS[i].id : 'morning')), {
+    files[`${s}/BOARD.md`] = board('EKO-412 Express delivery', updated(12, 'api-done', 'permission', 'boss-asks', 'answers', 'wrap'), {
       tasks: [
         task(true, 'Read EKO-412 and the delivery slot design; split the work per repo'),
         task(at('api-done'), 'orders-api: reserve 2-hour express slots per postcode', api),
@@ -151,7 +158,7 @@ function sceneAt(i, { enteredAt, now = enteredAt, persona }) {
     set(`${s}/orders-api`, fixing ? 'working' : 'idle');
     set(`${s}/mobile-app`, !at('qa-review') || fixing ? 'working' : 'idle');
     set(`${s}/qa`, now_('qa-review') || burst('qa-approved', 8) ? 'working' : 'idle', null, at('qa-review'));
-    files[`${s}/BOARD.md`] = board('EKO-398 Gift cards', hhmm(at('qa-review') ? t(BEATS[i].id) : enteredAt - 25 * MIN), {
+    files[`${s}/BOARD.md`] = board('EKO-398 Gift cards', updated(25, 'qa-review', 'qa-findings', 'qa-approved'), {
       tasks: [
         task(true, 'orders-api: gift card balances and redemption', api),
         task(true, 'orders-api: refunds go back to the card', api),
@@ -190,7 +197,7 @@ Second round: the refund is clamped with a test for the partial case, and the ba
     set(`${s}/orders-api`, now_('alert') || only('answers', 'recovered') ? 'working' : 'idle', ctx(44 + 2 * i));
     set(`${s}/ops`, 'working', ctx(14 + 4 * Math.max(0, i - indexOf('deploy'))), at('deploy'));
     const why = `5xx on POST /checkout since the deploy: roll back #229, or ship the one-line hotfix (zone version in the cache key) that is ready? (@${w})`;
-    files[`${s}/BOARD.md`] = board('EKO-405 Checkout cache', hhmm(at('deploy') ? t(BEATS[i].id) : enteredAt - 40 * MIN), {
+    files[`${s}/BOARD.md`] = board('EKO-405 Checkout cache', updated(40, 'deploy', 'alert', 'investigate', 'answers', 'recovered'), {
       tasks: [
         task(true, 'orders-api: cache delivery zones in Redis for 10 minutes', w),
         task(true, 'PR #229 reviewed and merged'),
@@ -229,7 +236,7 @@ Found it: the cache key is only the postcode. Postcodes that moved to a new zone
     set(`${s}/boss`, burst('variants', 8) ? 'working' : 'idle');
     set(`${s}/search-service-a`, at('variants') ? 'idle' : 'working');
     set(`${s}/search-service-b`, at('variants') ? 'idle' : 'working');
-    files[`${s}/BOARD.md`] = board('EKO-377 Search ranking', hhmm(at('variants') ? t('variants') : enteredAt - 15 * MIN), {
+    files[`${s}/BOARD.md`] = board('EKO-377 Search ranking', updated(15, 'variants'), {
       tasks: [
         task(true, 'Offline eval set: 4,000 queries from November with their clicks'),
         task(at('variants'), 'Variant a: BM25 field boosts (title ×3, brand ×2)', a),
