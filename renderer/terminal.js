@@ -296,10 +296,6 @@
   }
 
   $close.addEventListener('click', close);
-  document.getElementById('term-layout').addEventListener('click', () => {
-    const cur = window.officeSettings.get().termLayout;
-    window.officeSettings.set({ termLayout: cur === 'full' ? 'split' : 'full' });
-  });
   // Drag the divider to resize the split; double-click resets. Width lives in settings.
   const $grip = document.getElementById('termpanel-resizer');
   let drag = null;
