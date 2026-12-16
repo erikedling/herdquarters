@@ -5,6 +5,8 @@ its own made-up company, Ekorre (grocery delivery), and you step it through a
 working day. Nothing in it is live: no herdr, no agents, no GitHub, Slack or
 dashboards. The people, repos, tickets and numbers are all made up.
 
+The presenter notes (what to say and show at each step) are in [DEMO-NOTES.md](DEMO-NOTES.md).
+
 ## Run it
 
 ```sh
