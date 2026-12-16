@@ -2,6 +2,7 @@
 // `--settings <settingsFile>`, whose status line (context-tap.js) writes one
 // file per herdr pane into the context folder and whose PostCompact hook
 // stamps when the agent compacted. The office reads them into the snapshot.
+// The same settings carry people-hook.js, which tells a boss when PEOPLE.md changed.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -9,23 +10,55 @@ const { paneFile } = require('./context-tap');
 const { shellQuote } = require('./orchestrators');
 
 const TAP = path.join(__dirname, 'context-tap.js');
+const PEOPLE_HOOK = path.join(__dirname, 'people-hook.js');
 
 const contextDir = (userData) => path.join(userData, 'context');
 const settingsFile = (userData) => path.join(userData, 'claude-context-settings.json');
+const peopleSeenDir = (userData) => path.join(userData, 'people-seen');
 
-// A real node starts in a tenth of the time Electron does; Electron as node is the fallback.
+const isExecutableFile = (file) => {
+  try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; }
+};
+
+// fnm puts each shell's node under a fnm_multishells/<id> link that goes away
+// later; its default alias, or else the version that link points at, stays.
+// Other paths stay as given: mise and Volta shims need their own name to work.
+function lastingNode(file) {
+  const multishell = /^(.*\/fnm_multishells\/[^/]+)\/bin\/node$/.exec(file)?.[1];
+  if (!multishell) return file;
+  let installation;
+  try { installation = fs.realpathSync(multishell); } catch { return file; }
+  const fnmDir = /^(.*)\/node-versions\/[^/]+\/installation$/.exec(installation)?.[1];
+  const alias = fnmDir && path.join(fnmDir, 'aliases', 'default', 'bin', 'node');
+  if (alias && isExecutableFile(alias)) return alias;
+  const pinned = path.join(installation, 'bin', 'node');
+  return isExecutableFile(pinned) ? pinned : file;
+}
+
 function findNode(env = process.env) {
   for (const dir of String(env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
     const file = path.join(dir, 'node');
-    try { fs.accessSync(file, fs.constants.X_OK); if (fs.statSync(file).isFile()) return file; } catch { /* next */ }
+    if (isExecutableFile(file)) return lastingNode(file);
   }
   return null;
 }
 
+// A real node starts in a fraction of Electron's time, so it goes first; the
+// shell falls back to Electron as node if that node is gone by the time it runs.
+function nodeRunner({ node, electron }) {
+  if (!node) return `ELECTRON_RUN_AS_NODE=1 ${shellQuote(electron)}`;
+  return `n=${shellQuote(node)}; [ -x "$n" ] || n=${shellQuote(electron)}; ELECTRON_RUN_AS_NODE=1 "$n"`;
+}
+
 function tapCommand({ node, electron, mode, dir }) {
-  const runner = node ? shellQuote(node) : `ELECTRON_RUN_AS_NODE=1 ${shellQuote(electron)}`;
-  return `${runner} ${shellQuote(TAP)} ${mode} ${shellQuote(dir)}`;
+  return `${nodeRunner({ node, electron })} ${shellQuote(TAP)} ${mode} ${shellQuote(dir)}`;
+}
+
+// Runs before every prompt of every Claude agent, so a node that has since gone
+// away must not show a hook error each time: no stderr, always exit 0.
+function peopleHookCommand({ node, electron, seenDir, orchDir }) {
+  return `${nodeRunner({ node, electron })} ${shellQuote(PEOPLE_HOOK)} ${shellQuote(seenDir)} ${shellQuote(orchDir)} 2>/dev/null || true`;
 }
 
 // Only the user settings' options (padding and the like): a project's statusLine options are not carried over.
@@ -37,19 +70,25 @@ function userStatusLineOptions(env = process.env) {
   } catch { return {}; }
 }
 
-function tapSettings({ dir, node, electron, env = process.env }) {
+// The people hook runs before every prompt, so it gets a short timeout; Claude Code goes on without it.
+function tapSettings({ dir, seenDir, orchDir, node, electron, env = process.env }) {
+  const people = seenDir && orchDir ? [{ hooks: [{ type: 'command', command: peopleHookCommand({ node, electron, seenDir, orchDir }), timeout: 5 }] }] : null;
   return {
     statusLine: { ...userStatusLineOptions(env), type: 'command', command: tapCommand({ node, electron, mode: 'status', dir }) },
-    hooks: { PostCompact: [{ hooks: [{ type: 'command', command: tapCommand({ node, electron, mode: 'compact', dir }) }] }] },
+    hooks: {
+      PostCompact: [{ hooks: [{ type: 'command', command: tapCommand({ node, electron, mode: 'compact', dir }) }] }],
+      ...(people ? { UserPromptSubmit: people, SessionStart: people } : {}),
+    },
   };
 }
 
-// Rewritten on every app start, so it always points at this checkout's tap. Returns its path.
-function writeTapSettings({ userData, electron = process.execPath, env = process.env }) {
+// Written at app start and again every hour, so a node that went away is replaced. Returns its path.
+// orchDir: the store's orchestrators folder; without it there is no people hook.
+function writeTapSettings({ userData, orchDir, electron = process.execPath, env = process.env }) {
   const dir = contextDir(userData);
   fs.mkdirSync(dir, { recursive: true });
   const file = settingsFile(userData);
-  const text = JSON.stringify(tapSettings({ dir, node: findNode(env), electron, env }), null, 2) + '\n';
+  const text = JSON.stringify(tapSettings({ dir, seenDir: peopleSeenDir(userData), orchDir, node: findNode(env), electron, env }), null, 2) + '\n';
   let old = null;
   try { old = fs.readFileSync(file, 'utf8'); } catch { /* new */ }
   if (old !== text) { fs.writeFileSync(`${file}.tmp`, text); fs.renameSync(`${file}.tmp`, file); }
@@ -135,4 +174,4 @@ function pruneContexts(dir, names, snapshot, askedAt) {
   });
 }
 
-module.exports = { TAP, contextDir, settingsFile, findNode, tapCommand, tapSettings, writeTapSettings, contextFiles, readContexts, trackAgents, contextFor, attachContext, contextPayload, pruneContexts };
+module.exports = { TAP, PEOPLE_HOOK, contextDir, settingsFile, peopleSeenDir, findNode, lastingNode, nodeRunner, tapCommand, peopleHookCommand, tapSettings, writeTapSettings, contextFiles, readContexts, trackAgents, contextFor, attachContext, contextPayload, pruneContexts };

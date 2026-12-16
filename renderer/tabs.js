@@ -299,7 +299,7 @@
         <div id="wz-list" class="hint wz-repos"></div>
         <label>Worktree branch <span class="hint">(the boss creates it in each repo it needs)</span><input id="wz-branch" type="text" placeholder="mia/dark-mode"></label>
         <p id="wz-branch-warn" class="warn wz-warn" hidden></p>
-        <label>Base <span class="hint">(optional, defaults to each repo's current HEAD)</span><input id="wz-base" type="text" placeholder="main"></label>
+        <label>Base <span class="hint">(optional, defaults to origin's default branch, fetched fresh)</span><input id="wz-base" type="text" placeholder="origin/main"></label>
         <div class="wz-agent"><span class="hint">Agent for the boss, its workers, QA and ops</span>
           ${Object.entries(AGENT_LABELS).map(([k, label]) => `<label class="check"><input type="radio" name="wz-agent" value="${k}" ${k === savedAgent ? 'checked' : ''}> ${label} <code>${k}</code></label>`).join('')}
         </div>
@@ -458,7 +458,8 @@
     window.officeActions.showModal({
       title: 'Archived orchestrators',
       body: `
-        ${rows ? `<ul class="wt-list">${rows}</ul>` : '<p class="hint">Nothing archived.</p>'}
+        ${rows ? `<input id="ar-filter" class="ar-filter" type="text" placeholder="Filter by name" aria-label="Filter archived orchestrators by name" autocomplete="off" spellcheck="false" autofocus>
+        <div class="ar-results"><p id="ar-none" class="hint ar-none" role="status"></p><ul class="wt-list">${rows}</ul></div>` : '<p class="hint">Nothing archived.</p>'}
         <p class="hint">Restore gives the boss a new workspace and reopens its last conversation, with its board and inbox. Workers are not restarted: the boss reopens the worktrees it needs.</p>
         <div id="ar-progress" class="wz-progress" hidden></div>`,
       okLabel: 'Done', cancel: false,
@@ -466,6 +467,22 @@
         const $b = e.target.closest('button[data-action=restore]');
         if ($b && !$b.disabled) restore(list[Number($b.closest('.wt-row').dataset.i)]);
       },
+    });
+    const $filter = document.getElementById('ar-filter'); if (!$filter) return;
+    const $none = document.getElementById('ar-none'), $list = document.querySelector('#modal-body .wt-list');
+    // Keeps the card from shrinking, and the field from moving under the cursor, while it filters.
+    const $results = document.querySelector('#modal-body .ar-results'); $results.style.minHeight = `min(${$results.offsetHeight}px, 50vh)`;
+    const apply = () => {
+      const shown = new Set(window.officeView.archivedMatches(list, $filter.value));
+      for (const $row of $list.querySelectorAll('.wt-row')) $row.hidden = !shown.has(Number($row.dataset.i));
+      // Emptied rather than hidden: a live region is only announced if it was already there.
+      $none.textContent = shown.size ? '' : `No archived orchestrator matches “${$filter.value.trim()}”.`;
+    };
+    $filter.addEventListener('input', apply);
+    $filter.addEventListener('keydown', (e) => {
+      // Stopped here so the modal's own handler neither closes it (Escape) nor presses Done (Enter).
+      if (e.key === 'Escape' && $filter.value) { e.stopPropagation(); $filter.value = ''; apply(); }
+      if (e.key === 'Enter') e.stopPropagation();
     });
   }
 

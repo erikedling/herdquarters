@@ -36,8 +36,15 @@ in Finder pastes as its path instead, and files dropped on the panel (it gets
 a dashed outline while you drag) type their paths; Claude Code attaches a path
 to an image as the picture. Copying joins
 the rows herdr wrapped a long line over (herdr redraws each row with a cursor
-move, so xterm alone would break a long URL at every row). URLs are links:
-click one to open it in the browser. While text is selected the frames are
+move, so xterm alone would break a long URL at every row), and the rows of a
+paragraph Claude Code wrapped and indented itself; list items, code and table
+rows keep their line breaks. URLs are links: click one to open it in the
+browser. Paths are links too: hold Cmd to see them underlined and Cmd+click one
+to open it. A folder opens in Finder, a picture, PDF, video or sound file in
+its app, and any other file in the editor from settings, at the line for
+`file:12` or `file:12:3` (VS Code, Cursor, Windsurf, Zed, Sublime Text and the
+JetBrains IDEs). A relative path is taken from the pane's folder. App bundles
+and installers are only shown in Finder, never opened. While text is selected the frames are
 held so the highlight stays on what you selected; copying, clicking, typing or
 scrolling releases them. Hover a desk to see the last lines of its screen
 without opening it.
@@ -97,6 +104,12 @@ Right-click a row in the sidebar, or a desk, pod sign or wall in the scene:
   linked worktrees Remove worktree from disk.
 - **Repo**: New worktree…, Closed worktrees…, Collapse/Expand, Open another repo.
 
+**New worktree…** starts the branch from origin's default branch, fetched
+fresh, unless you give a base (`worktree-base.js`). It passes herdr the commit,
+not `origin/main`, so the new branch tracks nothing and its first push is
+`git push -u origin HEAD`. If the fetch fails (offline, no remote), it falls
+back to the checkout's current HEAD and says so in the top bar.
+
 **Rename** sets the pane's label in herdr (so herdr shows it too). A named
 pane shows that name instead of the character and terminal title, in the
 sidebar, in reception and in the terminal
@@ -118,6 +131,14 @@ for the boss (its folder holds the brief, `BOARD.md` and
 trusted for Claude/Pi (Codex keeps its own trust/approval prompts),
 starts the boss and opens its terminal: you
 give it the task there, images included. Nothing else is opened.
+
+The folder also holds `PEOPLE.md`, which the office rewrites whenever someone
+sits down or leaves: the name on each desk next to its herdr agent name, so you
+can say "ask Patrik". Below the table, "Recent changes" lists who left and who
+took over an agent name (the last 20 changes, at most 7 days old, kept in
+`people-history.json` across restarts). A Claude boss is told about a change
+with your next message; a Pi or Codex boss has only its brief, which says to
+check that list before acting on a name.
 
 **Claude, Pi or Codex.** `orchestrator.json` has `"agent": "claude"`, `"pi"` or `"codex"`
 (missing means claude, so older orchestrators keep running Claude). The boss,
@@ -244,8 +265,9 @@ chips under the tabs (the row shows only when there are suggestions): a click se
 in `orchestrator.json` so it is not suggested again).
 
 The boss reads the task and decides which repos it needs. For each one it
-creates the worktree on the branch (`herdr worktree create`), which opens as
-a new room, starts a worker (the orchestrator's agent kind) in that room's pane, and works through
+creates the worktree on the branch (`herdr worktree create`), from origin's
+default branch fetched fresh (or the orchestrator's base, after a fetch),
+which opens as a new room, starts a worker (the orchestrator's agent kind) in that room's pane, and works through
 it with `herdr agent prompt`, `wait` and `read`. It never edits code itself
 and keeps `BOARD.md` as a short task summary. The office recognises the
 orchestrator's rooms by the branch: any checkout on that branch belongs to it
@@ -304,7 +326,8 @@ that) is archived with a notice. See `../designs/orchestrator-tabs.md` and `../d
 
 **Restore** brings an archived orchestrator back: press **Restore…** on that
 notice, right-click **+**, or use the link in the new-orchestrator dialog. The
-list shows each one's branch, when and why it ended and its task count. Restore
+list shows each one's branch, when and why it ended and its task count; type in
+the field above it to narrow it by name (Escape clears the field). Restore
 moves the folder back, gives the boss a new workspace and reopens its last
 conversation there (`claude --resume` with the session id recorded while it
 ran, `pi --session` with the recorded session file, `codex resume` with its
@@ -392,9 +415,12 @@ floor. Desks carry the character's name on the nameplate; the pane's title
 shows on hover and in the terminal header. People face you from behind
 their desk: working types at a glowing laptop, idle leans back with eyes
 shut, blocked and alert stand up with a hand raised, and done climbs onto
-the desk to wave.
+the desk to wave. A sign on the floor in front of a Claude agent's desk
+names its model and effort ("Opus · high"), read from the newest reply in
+its Claude Code transcript.
 A desk's terminal opens beside the office (split view) or takes the whole
-window, as set in settings; **⤢** in the terminal header switches on the spot.
+window, as set in settings. The two-way toggle in the terminal header (split | full,
+the current one lit; arrow keys move it) switches on the spot.
 In split view, drag the divider between the office and the terminal to resize
 them; double-click it to reset. Close the terminal to get back to the office.
 
@@ -493,11 +519,11 @@ PiPi's bird to Theme too.
 The settings button on the menu bar in reception opens settings: the style, the theme, office size (zooms
 the office and reception, not the terminal), whether the terminal opens as a
 split panel beside the office (the default) or takes the full window, the
-split panel width, the workspace sidebar, the editor command for "Open in
-editor", the alert sound, plan usage (what it shows and how often it checks), updates (Ask or Automatic, see
+split panel width, the workspace sidebar, the model and effort signs under
+the desks, the editor command for "Open in editor", the alert sound, plan usage (what it shows and how often it checks), updates (Ask or Automatic, see
 [the Dock app](#the-dock-app-and-updates)), and the two orchestrator options above (boss
-instructions and QA review). The ⤢ button in the terminal header toggles split
-and full on the spot. Dragging the divider between the office and the split
+instructions and QA review). The split | full toggle in the terminal header
+switches on the spot. Dragging the divider between the office and the split
 terminal sets the same panel width (the slider follows); double-click it to
 go back to 46%. Settings are stored in
 the app's local storage.

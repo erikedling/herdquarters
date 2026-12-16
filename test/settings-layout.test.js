@@ -67,6 +67,14 @@ test('full window sets term-full, and switching back to split clears it', () => 
   assert.ok(!classes.has('term-full'));
 });
 
+test('the header toggle is synced on load and on every layout change', () => {
+  let calls = 0;
+  const { settings } = load({ termLayout: 'full' }, {}, { officeLayoutToggle: { sync: () => calls++ } });
+  assert.strictEqual(calls, 1);
+  settings.set({ termLayout: 'split' });
+  assert.strictEqual(calls, 2);
+});
+
 test('the panel width follows the setting', () => {
   const { settings, vars } = load({ panelWidth: 60 });
   assert.strictEqual(vars['--panel-width'], '60%');
@@ -190,4 +198,13 @@ test('context shows on desks on a fresh install and can be turned off', () => {
   fresh.settings.set({ contextOnDesks: false });
   assert.strictEqual(fresh.saved().contextOnDesks, false);
   assert.strictEqual(load({ contextOnDesks: false }).settings.get().contextOnDesks, false);
+});
+
+test('the model signs are on on a fresh install, and the box follows the setting', () => {
+  const { settings, $pop } = load();
+  assert.strictEqual(settings.get().modelSigns, true);
+  assert.strictEqual($pop.els['#set-model-signs'].checked, true);
+  settings.set({ modelSigns: false });
+  assert.strictEqual($pop.els['#set-model-signs'].checked, false);
+  assert.strictEqual(load({ modelSigns: false }).$pop.els['#set-model-signs'].checked, false);
 });

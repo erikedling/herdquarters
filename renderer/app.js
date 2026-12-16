@@ -163,6 +163,8 @@ function buildModel(snapshot) {
         title: pane.label || agent?.terminal_title_stripped || agent?.name || (agent ? agent.agent : 'shell'),
         agentKind: agent?.agent || null,
         context: agent?.context || null,
+        model: agent?.model || null,
+        effort: agent?.effort || null,
         agentName: agent?.name || null,
         kind: agent ? 'agent' : 'shell',
         cwd: pane.foreground_cwd || pane.cwd || '',
@@ -323,11 +325,13 @@ function applyView() {
 function currentLayout() { return 'office'; }
 // The Move HQ location the office is in (location-art.js); 'office' is today's look.
 const currentLocation = () => window.officeLocationArt?.current() || 'office';
+const showModel = (desk) => !!desk.model && window.officeSettings?.get().modelSigns !== false;
 // hangUp: the desk was on a call (working) until now, so the idle scene opens with the hang-up.
 // ctx: how full the agent's context window is, as the settings show it (see deskCtx).
 function deskSVG(desk, { hangUp = false, ring = false, ctx = null } = {}) {
   const phone = desk.role === 'slack';
   const opts = { boss: desk.role === 'boss', tag: desk.role === 'worker' || desk.role === 'qa' || desk.role === 'ops' || phone ? desk.orch?.color : null, phone, ring, hangUp, ctx, wear: window.officeLocationArt?.wear() };
+  if (showModel(desk)) Object.assign(opts, { model: desk.model, effort: desk.effort });
   return currentLayout() === 'office' ? figureOfficeSVG(desk.pose, desk.character ?? 0, opts) : figureSVG(desk.pose, desk.character ?? 0, opts);
 }
 // What figure-office.js draws for a desk's context (Settings > Appearance >
@@ -447,7 +451,7 @@ function renderBuilding(floors) {
       for (const desk of room.desks) {
         const ring = window.officeView.deskRings(desk);
         const $desk = upsert($desks, desk.id, 'div', `desk pose-${desk.pose} ${desk.seat ? `seat seat-${desk.role}` : ''} ${desk.focused ? 'focused' : ''} ${window.officeTerminal?.isOpenFor(desk.id) ? 'open' : ''} ${ring ? 'ringing' : ''}`);
-        const roleKey = `${desk.role || ''}:${desk.orch?.color || ''}`;
+        const roleKey = `${desk.role || ''}:${desk.orch?.color || ''}:${showModel(desk) ? `${desk.model}:${desk.effort}` : ''}`;
         const cx = window.officeView.deskContext($desk._ctx, desk.context);
         $desk._ctx = cx.state;
         const ctx = deskCtx(cx, ctxPrefs);
@@ -877,15 +881,17 @@ function createWorktree(floor) {
     title: `New worktree on ${escapeHtml(floor.name)}`,
     body: `
       <label>Branch<input id="wt-branch" type="text" placeholder="mia/my-change" autofocus></label>
-      <label>Base <span class="hint">(optional, defaults to the current HEAD)</span><input id="wt-base" type="text" placeholder="main"></label>
+      <label>Base <span class="hint">(optional, defaults to origin's default branch, fetched fresh)</span><input id="wt-base" type="text" placeholder="origin/main"></label>
       <p class="hint">Herdr creates the checkout under ~/.herdr/worktrees and opens it as a new room.</p>`,
     okLabel: 'Create',
+    busyLabel: 'Fetching origin…',
     onOk: async () => {
       const branch = document.getElementById('wt-branch').value.trim();
       const base = document.getElementById('wt-base').value.trim();
       if (!branch) throw new Error('Branch name is required.');
       const r = await window.office.worktree.create({ workspace_id: floor.sourceWorkspaceId, branch, base: base || null });
       if (!r.ok) throw new Error(r.error);
+      if (r.notice) showNotice(r.notice);
     },
   });
 }
@@ -958,26 +964,32 @@ function confirmRemove(room, floor) {
 
 const $modal = document.getElementById('modal');
 let modalOk = null, modalBodyClick = null;
-function showModal({ title, body, okLabel = 'OK', cancel = true, danger = false, onOk = null, onBodyClick = null }) {
+// busyLabel: shown on OK while onOk runs; Cancel, Escape and the backdrop wait
+// too, for work that a closed dialog would not stop.
+let modalBusy = false, modalBusyLabel = null;
+function showModal({ title, body, okLabel = 'OK', cancel = true, danger = false, onOk = null, onBodyClick = null, busyLabel = null }) {
   document.getElementById('modal-title').innerHTML = title;
   document.getElementById('modal-body').innerHTML = body;
   const $err = document.getElementById('modal-error'); $err.hidden = true;
   const $ok = document.getElementById('modal-ok');
   $ok.textContent = okLabel; $ok.className = `btn primary ${danger ? 'danger' : ''}`; $ok.disabled = false;
   document.getElementById('modal-cancel').hidden = !cancel;
-  modalOk = onOk; modalBodyClick = onBodyClick;
+  modalOk = onOk; modalBodyClick = onBodyClick; modalBusyLabel = busyLabel;
   $modal.hidden = false;
   $modal.querySelector('input[autofocus]')?.focus();
 }
-function hideModal() { $modal.hidden = true; modalOk = null; modalBodyClick = null; }
+function hideModal() { if (modalBusy) return; $modal.hidden = true; modalOk = null; modalBodyClick = null; }
 document.getElementById('modal-body').addEventListener('click', (e) => { modalBodyClick?.(e); });
 document.getElementById('modal-cancel').addEventListener('click', hideModal);
 document.getElementById('modal-ok').addEventListener('click', async () => {
   if (!modalOk) return hideModal();
   const $ok = document.getElementById('modal-ok'); const $err = document.getElementById('modal-error');
+  const $cancel = document.getElementById('modal-cancel'); const label = $ok.textContent;
   $ok.disabled = true;
-  try { await modalOk(); hideModal(); }
+  if (modalBusyLabel) { modalBusy = true; $cancel.disabled = true; $ok.textContent = modalBusyLabel; }
+  try { await modalOk(); modalBusy = false; hideModal(); }
   catch (err) { $err.textContent = String(err.message || err); $err.hidden = false; $ok.disabled = false; }
+  finally { modalBusy = false; $cancel.disabled = false; $ok.textContent = label; }
 });
 $modal.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') hideModal();
@@ -1136,15 +1148,16 @@ window.office.onSnapshot(({ ok, snapshot, worktrees, error, orchestrators, archi
 // Tell each boss who sits at its desks (PEOPLE.md in its folder), so the user
 // can say "ask Patrik" and the boss knows which agent that is.
 let lastPeople = '';
+const rosterHold = window.officeCharacters.createRosterHold();
 function syncPeople() {
   const names = window.CHARACTER_NAMES || [];
   if (!names.length || !lastOrchestrators.length) return;
   const people = {};
   for (const o of lastOrchestrators) people[o.slug] = [];
-  for (const d of lastDesks) {
-    if (!d.orch || d.character == null || !people[d.orch.slug]) continue;
-    people[d.orch.slug].push({ name: names[d.character % names.length], agent: d.agentName, role: d.role, repo: d.role === 'worker' ? d.floor : '' });
-  }
+  const live = lastDesks
+    .filter((d) => d.orch && d.character != null)
+    .map((d) => ({ pane: d.id, slug: d.orch.slug, row: { name: names[d.character % names.length], agent: d.agentName, role: d.role, repo: d.role === 'worker' ? d.floor : '' } }));
+  for (const { slug, row } of rosterHold.rows(live)) people[slug]?.push(row);
   const key = JSON.stringify(people);
   if (key === lastPeople) return;
   lastPeople = key;

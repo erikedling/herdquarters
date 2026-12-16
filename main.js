@@ -9,9 +9,11 @@ const { AssistantStore, runAssistant } = require('./assistant');
 const { AssistantSession } = require('./assistant-session');
 const { NotesStore, dueNotes } = require('./notes');
 const { productName: APP_NAME } = require('./package.json');
-const { openInEditor } = require('./editor');
+const { openInEditor, openFileInEditor } = require('./editor');
+const { pathKinds, openFoundPath } = require('./paths');
 const { findPullRequest } = require('./pr');
 const { createWorktreeLister } = require('./worktrees');
+const { baseForWorkspace } = require('./worktree-base');
 const { coalesce } = require('./coalesce');
 const { isRealDataFolder } = require('./data-folder');
 const { createFolderPicker } = require('./folder-picker');
@@ -19,6 +21,7 @@ const { peekClipboard } = require('./clipboard-peek');
 const { Updater } = require('./updater');
 const { UsageMonitor, readClaude, readCodex, probeDir } = require('./usage');
 const { writeTapSettings, contextDir, contextFiles, readContexts, trackAgents, attachContext, contextPayload, pruneContexts } = require('./context');
+const { createAgentModels } = require('./agent-models');
 app.setName(APP_NAME); // the menu bar and dock label come from the bundle: see scripts/brand.js
 // Electron derives the data directory from the product name; keep the one the
 // app has always used so settings and orchestrators stay where they are.
@@ -50,6 +53,7 @@ if (!process.env.OFFICE_SCREENSHOT && !devUserData && !app.requestSingleInstance
 }
 
 const client = new HerdrClient();
+const agentModels = createAgentModels();
 let win = null;
 const toRenderer = (channel, payload) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); };
 const terminals = new StreamManager(toRenderer);
@@ -70,13 +74,13 @@ const updater = new Updater({
 // Orchestrators (boss + workers). Folders live under userData; in fixture
 // mode the prototype's fixture/orchestrators so the fixture can ship one.
 let orchestrators = null;
+const orchestratorsDir = () => (process.env.OFFICE_FIXTURE
+  ? path.join(__dirname, 'fixture', 'orchestrators')
+  : path.join(app.getPath('userData'), 'orchestrators'));
 function ensureOrchestrators() {
   if (orchestrators) return orchestrators;
-  const dir = process.env.OFFICE_FIXTURE
-    ? path.join(__dirname, 'fixture', 'orchestrators')
-    : path.join(app.getPath('userData'), 'orchestrators');
   orchestrators = new OrchestratorStore({
-    dir,
+    dir: orchestratorsDir(),
     client: process.env.OFFICE_FIXTURE ? null : client,
     briefTemplate: require('node:fs').readFileSync(path.join(__dirname, 'orchestrator-brief.md'), 'utf8'),
     skillTemplate: require('node:fs').readFileSync(path.join(__dirname, 'orchestrator-skill.md'), 'utf8'),
@@ -101,10 +105,15 @@ function ensureContextSettings() {
   contextSettings = null;
   if (process.env.OFFICE_FIXTURE || process.env.OFFICE_SCREENSHOT) return null;
   try {
-    contextSettings = writeTapSettings({ userData: app.getPath('userData') });
+    contextSettings = writeTapSettings({ userData: app.getPath('userData'), orchDir: orchestratorsDir() });
     require('node:fs').watch(contextDir(app.getPath('userData')), () => { clearTimeout(contextTimer); contextTimer = setTimeout(resendContext, 300); });
   } catch (err) { console.warn(`context: ${err.message}`); }
   return contextSettings;
+}
+// The node it names can be uninstalled or moved while the app runs; writes only when something changed.
+function refreshContextSettings() {
+  if (!contextSettings) return;
+  try { writeTapSettings({ userData: app.getPath('userData'), orchDir: orchestratorsDir() }); } catch (err) { console.warn(`context: ${err.message}`); }
 }
 function withContext(snapshot, askedAt) {
   if (!ensureContextSettings() || !snapshot) return snapshot;
@@ -224,6 +233,8 @@ async function refreshOnce() {
   try {
     const askedAt = Date.now();
     const result = await client.request('session.snapshot');
+    // Before withContext, so lastRaw keeps model and effort for the context-only redraws.
+    await agentModels.annotate(result.snapshot);
     const snapshot = withContext(result.snapshot, askedAt);
     lastRaw = result.snapshot;
     lastGood = snapshot;
@@ -522,8 +533,16 @@ const pickFolder = createFolderPicker((...args) => dialog.showOpenDialog(...args
 ipcMain.handle('pick-folder', (_e, { defaultPath } = {}) => pickFolder(win, defaultPath));
 ipcMain.handle('worktree-open', (_e, { workspace_id, path }) =>
   wt(() => client.request('worktree.open', { workspace_id, path, focus: true })));
-ipcMain.handle('worktree-create', (_e, { workspace_id, branch, base }) =>
-  wt(() => client.request('worktree.create', { workspace_id, branch, base: base || null, focus: true })));
+// No base: origin's default branch, fetched fresh (worktree-base.js); notice
+// says why it fell back to HEAD when that could not be done.
+ipcMain.handle('worktree-create', async (_e, { workspace_id, branch, base }) => {
+  let notice = null;
+  const r = await wt(async () => {
+    if (!process.env.OFFICE_FIXTURE) ({ base, notice } = await baseForWorkspace(client, workspace_id, base));
+    return client.request('worktree.create', { workspace_id, branch, base: base || null, focus: true });
+  });
+  return { ...r, notice };
+});
 ipcMain.handle('workspace-close', (_e, { workspace_id }) =>
   wt(() => client.request('workspace.close', { workspace_id })));
 ipcMain.handle('worktree-remove', (_e, { workspace_id, force }) =>
@@ -547,6 +566,21 @@ ipcMain.handle('open-external', (_e, url) => {
 ipcMain.handle('open-in-editor', async (_e, { editor, folder }) => {
   try { await openInEditor({ editor, folder }); return { ok: true }; }
   catch (err) { return { ok: false, error: String(err.message || err) }; }
+});
+
+// Paths in the terminal panel: which of them are on disk, and Cmd+click to
+// open one (paths.js). Relative ones are from the pane's folder, as herdr last
+// reported it, not from anything the renderer says.
+const paneCwd = (paneId) => {
+  const pane = (lastGood?.panes || []).find((p) => p.pane_id === paneId);
+  return pane?.foreground_cwd || pane?.cwd || null;
+};
+ipcMain.handle('path-kinds', async (_e, { paneId, paths }) => pathKinds(paths, paneCwd(paneId)));
+ipcMain.handle('open-path', async (_e, { paneId, text, line, col, editor }) => {
+  try {
+    const how = await openFoundPath({ text, line, col }, paneCwd(paneId), { shell, openFile: (f) => openFileInEditor({ editor, ...f }) });
+    return { ok: true, how };
+  } catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 
 // The PR of the branch checked out in a folder, via the GitHub CLI.
@@ -607,6 +641,7 @@ app.whenReady().then(() => {
   setInterval(refresh, 3000);
   // The assistant's clock: reminders, the morning brief and dreaming.
   setInterval(assistantClock, 30_000);
+  setInterval(refreshContextSettings, 60 * 60_000);
   updater.start();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
